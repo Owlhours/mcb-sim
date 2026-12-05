@@ -174,9 +174,12 @@ pub struct Policy {
     pub attach_pen: i32,
     /// micro: the end game's order of passes and its EG_CAP stop (`--old-eg`: fastsim's 11-20 order)
     pub eg_micro: bool,
+    /// the capped env: the temporary blocks the depot holds (loose, scaffolding), 0 = plenty; per mille of the pieces
+    /// taken down that are lost (the drops despawn before they are picked up)
+    pub cap_loose: u32, pub cap_tower: u32, pub cap_loss: u32,
 }
 impl Default for Policy {
-    fn default() -> Policy { Policy { reach_plan: 415, reach: 450, face_reach: true, sweep_all: true, seed: 0, search_base: 24, search_per_cell: 4, virtual_routes: true, fetch_scaffold: true, slots: false, wide_retry: false, chain_retry: false, sweep: true, thin_below: true, fail: true, sturdy_floor: true, a_routes: 0, a_place: 0, pick_dy: 4, self_place: true, pick_uncarried: 4000, pick_near: 0, level: 0, strict_helpers: true, orphan: true, close: true, chain: true, shut_in: false, escape: true, strips: 0, strip_tick10: 10, strip_floor: true, strip_min: 8, ledger: false, forced_mine: true, lean_full: true, rope: true, free_climb: true, col_max: usize::MAX, search_dy: true, caps: true, bridge_tgt: true, sturdy_base: true, clean_budget: 2000, clean_towers: true, clean_climb: false, clean_own: false, clean_near: false, clean_again: true, clean_passes: 50, retry_budget: 0, anyface: true, pace_min: 1000, near_clean: true, cover: true, wings: 2, fasttower: true, attach_pen: 10000, eg_micro: true } }
+    fn default() -> Policy { Policy { reach_plan: 415, reach: 450, face_reach: true, sweep_all: true, seed: 0, search_base: 24, search_per_cell: 4, virtual_routes: true, fetch_scaffold: true, slots: false, wide_retry: false, chain_retry: false, sweep: true, thin_below: true, fail: true, sturdy_floor: true, a_routes: 0, a_place: 0, pick_dy: 4, self_place: true, pick_uncarried: 4000, pick_near: 0, level: 0, strict_helpers: true, orphan: true, close: true, chain: true, shut_in: false, escape: true, strips: 0, strip_tick10: 10, strip_floor: true, strip_min: 8, ledger: false, forced_mine: true, lean_full: true, rope: true, free_climb: false, col_max: usize::MAX, search_dy: true, caps: true, bridge_tgt: true, sturdy_base: true, clean_budget: 2000, clean_towers: true, clean_climb: false, clean_own: false, clean_near: false, clean_again: true, clean_passes: 50, retry_budget: 0, anyface: true, pace_min: 1000, near_clean: true, cover: true, wings: 2, fasttower: true, attach_pen: 10000, eg_micro: true, cap_loose: 0, cap_tower: 0, cap_loss: 40 } }
 }
 
 #[derive(Default, Debug, Clone)]
@@ -236,6 +239,9 @@ pub struct Stats {
     pub wings: u64,
     /// clean-up pieces taken, and the sum of their heights
     pub clean_visits: u64, pub clean_ysum: u64,
+    /// (capped env) pieces taken down, drops lost
+    pub give_tries: u64, pub drops_lost: u64,
+    pub memo_hits: u64,
 }
 
 pub struct Bot<'a> {
@@ -311,11 +317,14 @@ pub struct Bot<'a> {
     pub q2: std::collections::BTreeMap<String, u64>,
     /// (COVER_TOUR) spots that served nothing, and the tick until which they are not tried again
     cover_dud: Vec<(u32, u64)>,
-    cover_buf: Vec<(i32, i32, u32, u64)>,
+    cover_sel: Vec<u32>,
     /// a way must be found by the search (the cover tour's walks): none from the cost table
     no_virt: bool,
     /// (WEB_LATE) the end game's first clean-up is over: cobwebs may go in
     webs_too: bool,
+    /// ways not found since the world last changed (see `route`)
+    route_memo: std::collections::HashSet<(u32, u32, u32, u32)>, memo_ver: u64,
+    t_start: std::time::Instant,
 }
 
 /// (diagnostic) FS_VTRACE: one stderr line per cost-table way.
@@ -336,13 +345,14 @@ impl<'a> Bot<'a> {
         for s in stock.iter_mut().skip(2) { *s += 4.max(*s / 20); }
         stock[IT_LOOSE] = (64u64 * 54 * 20).min(64 * 27 + b.blocks as u64 * 3 + 64 * b.sy as u64 * 2) as u32;
         stock[IT_TOWER] = (64u64 * 54 * 20).min(64 * 27 + b.blocks as u64 * 3 + 64 * b.sy as u64 * 8) as u32;
+        if pol.cap_loose > 0 { stock[IT_LOOSE] = pol.cap_loose; stock[IT_TOWER] = pol.cap_tower; }
         let ncol = w.nx * w.nz;
         // A's start: two cells north of the build's corner (plus the seed along x)
         let sx = w.ox + pol.seed % b.sx.min(12).max(1);
         let c = (w.oz - 2) * w.nx + sx;
         Bot { oracle: None, dirty: Vec::new(), last_a: (0, 0, 0, 0), last_path: String::new(), no_trip: false, phlog: Vec::new(), n_blocked: 0, nav, time, b, pol, c, y: 1, ticks: 0, max_ticks: TICK_LIMIT, inv: vec![0; b.n_items], stock, need: vec![0; b.n_items], need_order: Vec::new(), next: vec![NONE; ncol], all_next: vec![0; ncol],
             elig: vec![0; ncol.div_ceil(64) + 1], att: vec![0; ncol.div_ceil(64) + 1], car: vec![0; ncol.div_ceil(64) + 1], cls: [vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1]], clt: [vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1]], n_good: 0, stale: Vec::new(), n_elig: 0, deferred: Vec::new(), chg: vec![0; ncol], bsig: vec![0; ncol], tries: vec![0; ncol], blocked: vec![0; ncol.div_ceil(64) + 1], blocked_cols: Vec::new(), tower_feet: Vec::new(), loose_list: Vec::new(), rope: Vec::new(), cap_next: None, cleaning_now: false, bad_stand: Vec::new(), ring,
-            scaffold_trips: 0, tower_trips: 0, main_done: false, late_too: false, broken_out: Vec::new(), no_new: false, mend_only: false, status: "done", st: Stats::default(), trace: false, dbg: [0; 6], virt: None, helper_base: None, eye_off: (0, 0), chain_now: false, q2: Default::default(), cover_dud: Vec::new(), cover_buf: Vec::new(), no_virt: false, webs_too: false, w }
+            scaffold_trips: 0, tower_trips: 0, main_done: false, late_too: false, broken_out: Vec::new(), no_new: false, mend_only: false, status: "done", st: Stats::default(), trace: false, dbg: [0; 6], virt: None, helper_base: None, eye_off: (0, 0), chain_now: false, q2: Default::default(), cover_dud: Vec::new(), cover_sel: Vec::new(), no_virt: false, webs_too: false, route_memo: Default::default(), memo_ver: u64::MAX, t_start: std::time::Instant::now(), w }
     }
 
     #[inline(always)]
@@ -772,6 +782,9 @@ impl<'a> Bot<'a> {
             }
             self.inv[IT_TOWER] -= used;
             self.st.scaffold_placed += used as u64; self.st.sc[0] += used as u64;
+            // (the pieces charged beyond those left standing stand for a column that comes down again: in the capped
+            // env they come back, less the drops lost)
+            if used > n { self.give_back(IT_TOWER, (used - n) as u64); }
             self.c = v.c;
             self.y = v.y;
             self.ticks += v.ticks as u64;
@@ -819,7 +832,7 @@ impl<'a> Bot<'a> {
                         t += self.time.mv[MINE as usize];
                         self.w.clear(SOLID, c, yy);
                         self.w.clear(CLICK, c, yy); self.click_changed(c, yy);
-                        if self.w.get(LOOSE, c, yy) { self.w.clear(LOOSE, c, yy); }
+                        if self.w.get(LOOSE, c, yy) { self.w.clear(LOOSE, c, yy); self.give_back(IT_LOOSE, 1); }
                         else if self.w.get(PLACED, c, yy) {
                             self.w.clear(PLACED, c, yy);
                             self.chg[c] = self.chg[c].wrapping_add(1);
@@ -848,6 +861,19 @@ impl<'a> Bot<'a> {
     /// on new scaffolding. The bot always gets there; hard places cost time, not the build.
     #[inline(never)]
     fn route(&mut self, c: usize, y: usize, budget: u32, towers: bool, _mine: bool) -> bool {
+        // (a way that was not found is not looked for again while nothing in the world, the inventory's temporary
+        // blocks and the bot's place have changed: same question, same answer)
+        if self.memo_ver != self.w.ver { self.route_memo.clear(); self.memo_ver = self.w.ver; }
+        let mk = (cell_id(self.c, self.y), cell_id(c, y), (towers as u32) | (_mine as u32) << 1 | (self.no_virt as u32) << 2 | (self.no_new as u32) << 3
+            | (self.cleaning_now as u32) << 4 | (self.main_done as u32) << 5 | ((self.inv[IT_TOWER] > 0) as u32) << 6 | ((self.inv[IT_LOOSE] > 0) as u32) << 7 | budget.min(1 << 20) << 8,
+            self.inv[IT_TOWER].min(4096) | self.inv[IT_LOOSE].min(4096) << 12 | (self.no_trip as u32) << 24);
+        if self.route_memo.contains(&mk) { self.st.memo_hits += 1; return false; }
+        let r = self.route0(c, y, budget, towers, _mine);
+        if !r && self.memo_ver == self.w.ver { self.route_memo.insert(mk); }
+        r
+    }
+
+    fn route0(&mut self, c: usize, y: usize, budget: u32, towers: bool, _mine: bool) -> bool {
         let (bx, bz) = self.xz(self.c);
         let (gx, gz) = self.xz(c);
         let manh = ((bx - gx).abs() + (bz - gz).abs()) as u32;
@@ -948,6 +974,8 @@ impl<'a> Bot<'a> {
             return r;
         }
         if self.no_new && up > 0 { return false; }
+        // (capped env: the column the way stands for needs the pieces in hand)
+        if self.pol.cap_loose > 0 && need > self.inv[IT_TOWER] { self.st.no_way += 1; return false; }
         let (up, need) = if free { (up, need.min(self.inv[IT_TOWER])) } else { let u = up.min(self.inv[IT_TOWER]); (u, u) };
         if vtrace() { let (sx, sz) = self.xz(self.c); eprintln!("VT {} from {},{},{} to {},{},{} manh {} gap {} rise {} up {} found {} exhausted {} budget {} loose {} towers {} br {} tw {}", self.ticks, sx - self.w.ox as i32, self.y as i32 - 1, sz - self.w.oz as i32, gx - self.w.ox as i32, y as i32 - 1, gz - self.w.oz as i32, manh, gap, rise, up, found, self.nav.exhausted, o.budget, self.inv[IT_LOOSE], self.inv[IT_TOWER], o.bridges, o.towers); }
         // (with `free_climb`) the levels climbed above the column put up are climbed on what stands, at A's climbing rate
@@ -1351,7 +1379,7 @@ impl<'a> Bot<'a> {
         while let Some((from, b)) = self.rope.pop() {
             let (c, y) = (id_c(b), id_y(b));
             if !self.w.get(LOOSE, c, y) { continue; }
-            self.w.clear(LOOSE, c, y);
+            self.w.clear(LOOSE, c, y); self.give_back(IT_LOOSE, 1);
             self.w.clear(SOLID, c, y);
             self.w.clear(CLICK, c, y); self.click_changed(c, y);
             t += self.time.mv[WALK as usize] + self.time.break_loose;
@@ -1415,12 +1443,15 @@ impl<'a> Bot<'a> {
     /// from cells it could have placed: 2.45 cells a stance against A's 3.36 on `small`; `--sweep-waiting` gives the old
     /// rule). `not`: the cell being gone to.
     /// (COVER_TOUR) the cells any spot of this tour step could serve: the next cell of an eligible column within 8 of the
-    /// bot, 7 below to 8 above its feet, still to do, its material carried, not waiting with nothing changed.
-    fn cover_cells(&self, out: &mut Vec<(i32, i32, u32, u64)>) {
+    /// bot, 7 below to 8 above its feet, still to do, its material carried, not waiting with nothing changed. A column
+    /// has one next cell: `grid` holds it per column of the 17 x 17 square around the bot (u32::MAX: none). Returns how many.
+    fn cover_cells(&self, grid: &mut [(u32, u64); 289]) -> u32 {
         let nx = self.w.nx as i32;
         let (bx, bz) = self.xz(self.c);
         let by = self.y as i32;
         let (x0, x1, z0, z1) = (self.w.ox as i32, (self.w.ox + self.w.sx) as i32, self.w.oz as i32, (self.w.oz + self.w.sz) as i32);
+        let mut n = 0;
+        for g in grid.iter_mut() { g.0 = u32::MAX; }
         for z in (bz - 8).max(z0)..=(bz + 8).min(z1 - 1) {
             for x in (bx - 8).max(x0)..=(bx + 8).min(x1 - 1) {
                 let m = (z * nx + x) as usize;
@@ -1433,33 +1464,41 @@ impl<'a> Bot<'a> {
                 if self.inv[p.item as usize] == 0 { continue; }
                 if p.class & C_GRAVITY != 0 && !self.w.get(SOLID, m, y - 1) { continue; }
                 if self.blocked[m >> 6] >> (m & 63) & 1 != 0 && self.bsig[m] == self.sig(m) { continue; }
-                out.push((x, z, cell_id(m, y), p.mask));
+                grid[((z - bz + 8) * 17 + (x - bx + 8)) as usize] = (cell_id(m, y), p.mask);
+                n += 1;
             }
         }
+        n
     }
 
-    /// (COVER_TOUR, Java `coverAt`) of `cells`, those a click from a stand at (`sc`, `sy`) would place now: within 4
-    /// columns, 4 below to 5 above the feet, in reach and with a face to click. Stops at `cap`.
-    /// `need`: a count below it does not matter (0 is returned as soon as it cannot be reached).
-    fn cover_at(&self, cells: &[(i32, i32, u32, u64)], sc: usize, sy: usize, cap: u32, need: u32, sel: &mut Vec<u32>) -> u32 {
+    /// (COVER_TOUR, Java `coverAt`) of the cells in `grid`, those a click from a stand at (`sc`, `sy`) would place now:
+    /// within 4 columns, 4 below to 5 above the feet, in reach and with a face to click. Stops at `cap`; 0 as soon as
+    /// `need` cannot be reached.
+    fn cover_at(&self, grid: &[(u32, u64); 289], sc: usize, sy: usize, cap: u32, need: u32, sel: &mut Vec<u32>) -> u32 {
         let (sx, sz) = self.xz(sc);
+        let (bx, bz) = self.xz(self.c);
         let (ex, ey, ez) = (sx * 64 + 32, sy as i32 * 64 + 104, sz * 64 + 32);
         let r = self.pol.reach * 64 / 100 + 58;
         sel.clear();
-        for (k, &(x, z, id, _)) in cells.iter().enumerate() {
-            if (x - sx).abs() > 4 || (z - sz).abs() > 4 { continue; }
-            let (m, y) = (id_c(id), id_y(id));
-            if y as i32 > sy as i32 + 5 || (y as i32) < sy as i32 - 4 { continue; }
-            if m == sc && (y == sy || y == sy + 1) { continue; }
-            let (cx, cy, cz) = (x * 64 + 32 - ex, y as i32 * 64 + 32 - ey, z * 64 + 32 - ez);
-            if cx * cx + cy * cy + cz * cz > r * r { continue; }
-            sel.push(k as u32);
+        for gz in (sz - bz + 4).max(0)..=(sz - bz + 12).min(16) {
+            for gx in (sx - bx + 4).max(0)..=(sx - bx + 12).min(16) {
+                let k = (gz * 17 + gx) as usize;
+                let id = grid[k].0;
+                if id == u32::MAX { continue; }
+                let (m, y) = (id_c(id), id_y(id));
+                if y as i32 > sy as i32 + 5 || (y as i32) < sy as i32 - 4 { continue; }
+                if m == sc && (y == sy || y == sy + 1) { continue; }
+                let (x, z) = (bx + gx - 8, bz + gz - 8);
+                let (cx, cy, cz) = (x * 64 + 32 - ex, y as i32 * 64 + 32 - ey, z * 64 + 32 - ez);
+                if cx * cx + cy * cy + cz * cz > r * r { continue; }
+                sel.push(k as u32);
+            }
         }
         if (sel.len() as u32) < need { return 0; }
         let mut n = 0;
         let mut left = sel.len() as u32;
         for &k in sel.iter() {
-            let (_, _, id, mask) = cells[k as usize];
+            let (id, mask) = grid[k as usize];
             left -= 1;
             if self.can_click(sc, sy, id_c(id), id_y(id), self.pol.reach, (0, 0, 0), mask) { n += 1; if n >= cap { return n; } }
             if n + left < need { return 0; }
@@ -1478,13 +1517,12 @@ impl<'a> Bot<'a> {
         let (bx, bz) = self.xz(self.c);
         let by = self.y as i32;
         let (x0, x1, z0, z1) = (self.w.ox as i32 - 2, (self.w.ox + self.w.sx) as i32 + 2, self.w.oz as i32 - 2, (self.w.oz + self.w.sz) as i32 + 2);
-        let mut cells = std::mem::take(&mut self.cover_buf);
-        cells.clear();
-        self.cover_cells(&mut cells);
+        let mut grid = [(u32::MAX, 0u64); 289];
+        let ncells = self.cover_cells(&mut grid);
         let mut cands: [(i32, u32); 3] = [(i32::MIN, 0); 3];
         let mut nc = 0;
-        let mut sel: Vec<u32> = Vec::new();
-        if cells.len() >= 3 {
+        let mut sel = std::mem::take(&mut self.cover_sel);
+        if ncells >= 3 {
         for sy in (by - 3).max(1)..=(by + 3).min(self.w.ny as i32 - 3) {
             for sz in (bz - 4).max(z0)..=(bz + 4).min(z1) {
                 for sx in (bx - 4).max(x0)..=(bx + 4).min(x1) {
@@ -1500,7 +1538,7 @@ impl<'a> Bot<'a> {
                     // (a spot that cannot beat the third best kept, or serve 3, is not counted out)
                     let need = if nc >= 3 { ((cands[2].0 + 4 * e) / 8 + 1).max(3) as u32 } else { 3 };
                     if need > 64 { continue; }
-                    let n = self.cover_at(&cells, q, sy, 64, need, &mut sel);
+                    let n = self.cover_at(&grid, q, sy, 64, need, &mut sel);
                     if n < 3 { continue; }
                     let score = 8 * n as i32 - 4 * e;
                     if nc >= 3 && score <= cands[2].0 { continue; }
@@ -1512,7 +1550,7 @@ impl<'a> Bot<'a> {
             }
         }
         }
-        self.cover_buf = cells;
+        self.cover_sel = sel;
         for j in 0..nc {
             let id = cands[j].1;
             let (q, sy) = (id_c(id), id_y(id));
@@ -1702,7 +1740,7 @@ impl<'a> Bot<'a> {
 
     fn remove_loose(&mut self, c: usize, y: usize) {
         if self.break_at(c, y, false, false, false) {
-            self.w.clear(LOOSE, c, y);
+            self.w.clear(LOOSE, c, y); self.give_back(IT_LOOSE, 1);
             self.w.clear(SOLID, c, y);
             self.w.clear(CLICK, c, y); self.click_changed(c, y);
             self.ticks += self.time.break_loose as u64;
@@ -1717,7 +1755,7 @@ impl<'a> Bot<'a> {
         let it = p.item as usize;
         if self.w.get(LOOSE, c, y) {
             // a loose block of the bot's own stands in the cell: it goes first
-            self.w.clear(LOOSE, c, y);
+            self.w.clear(LOOSE, c, y); self.give_back(IT_LOOSE, 1);
             self.w.clear(SOLID, c, y);
             self.w.clear(CLICK, c, y); self.click_changed(c, y);
             self.ticks += self.time.break_loose as u64;
@@ -2141,7 +2179,9 @@ impl<'a> Bot<'a> {
         let b = (self.ticks, self.st.placed, self.st.scaffold_placed, self.st.plans);
         if self.trace { println!("{} M {}", self.ticks, k); }
         self.undo_rope();
+        let t0 = std::time::Instant::now();
         f(self);
+        if std::env::var_os("FS_PHCPU").is_some() { eprintln!("PHCPU {} {} ms", k, t0.elapsed().as_millis()); }
         if self.trace { println!("{} M {}", self.ticks, k.to_ascii_lowercase()); }
         self.phlog.push((k, self.ticks - b.0, self.st.placed - b.1, self.st.scaffold_placed - b.2, self.st.plans - b.3, w));
     }
@@ -2259,7 +2299,7 @@ impl<'a> Bot<'a> {
                     t += self.time.mv[MINE as usize];
                     self.w.clear(SOLID, n, yy);
                     self.w.clear(CLICK, n, yy); self.click_changed(n, yy);
-                    if self.w.get(LOOSE, n, yy) { self.w.clear(LOOSE, n, yy); }
+                    if self.w.get(LOOSE, n, yy) { self.w.clear(LOOSE, n, yy); self.give_back(IT_LOOSE, 1); }
                     else if self.w.get(PLACED, n, yy) {
                         self.w.clear(PLACED, n, yy);
                         self.chg[n] = self.chg[n].wrapping_add(1);
@@ -2330,7 +2370,7 @@ impl<'a> Bot<'a> {
             if vtrace() { let (x, z) = self.w.xz(c); eprintln!("CF {} {} {} {} {} ok={} ticks={} put={} virt={} mv={:?}", x as i64 - self.w.ox as i64, y as i64 - 1, z as i64 - self.w.oz as i64, top_of(&self.w, id) + 1 - y, mine as u8, ok as u8, self.ticks - tc0, self.st.scaffold_placed - sc1, self.st.virtual_routes - vr0, (0..8).map(|k| self.st.mvh[k] - mv0[k]).collect::<Vec<_>>()); }
             if ok {
                 self.clean_charge(y);
-                let k = self.collapse(c, y);
+                let k = self.collapse(c, y); self.give_back(IT_TOWER, k);
                 // (fitted: the time goes with the pieces of the column, which come down one after another)
                 self.ticks += self.time.break_tower as u64 * k;
                 took += 1;
@@ -2356,7 +2396,7 @@ impl<'a> Bot<'a> {
                     while self.w.get(TOWER, fc, yy) { self.w.clear(TOWER, fc, yy); self.w.clear(CLICK, fc, yy); self.click_changed(fc, yy); yy += 1; k += 1; }
                     if fc == self.c && self.y >= fy && self.y <= yy { self.y = fy; }
                 }
-                if k > 0 { self.ticks += self.time.break_tower as u64 * k + self.time.route as u64; self.st.cleanup_own += k; }
+                if k > 0 { self.ticks += self.time.break_tower as u64 * k + self.time.route as u64; self.st.cleanup_own += k; self.give_back(IT_TOWER, k); }
             }
         }
         let fresh = self.tower_feet.len();
@@ -2378,7 +2418,7 @@ impl<'a> Bot<'a> {
             let (c, y) = (id_c(id), id_y(id));
             if self.break_at(c, y, false, false, mine) || self.break_at(c, y, false, true, mine) || (mine && self.forced_break(c, y)) {
                 self.clean_charge(y);
-                self.w.clear(LOOSE, c, y);
+                self.w.clear(LOOSE, c, y); self.give_back(IT_LOOSE, 1);
                 self.w.clear(SOLID, c, y);
                 self.w.clear(CLICK, c, y); self.click_changed(c, y);
                 self.ticks += self.time.break_loose as u64;
@@ -2420,6 +2460,16 @@ impl<'a> Bot<'a> {
         self.ticks += self.time.clean_visit as u64 + (self.time.clean_dy as u64 * y as u64) / 10;
     }
 
+    /// (capped env) temporary pieces taken down come back into the inventory, picked up, less the ones lost
+    fn give_back(&mut self, it: usize, n: u64) {
+        if self.pol.cap_loose == 0 || n == 0 { return; }
+        for _ in 0..n {
+            self.st.give_tries += 1;
+            if self.chance(self.st.give_tries, it as u64, 7) < self.pol.cap_loss { self.st.drops_lost += 1; } else { self.inv[it] += 1; }
+        }
+        self.ticks += self.time.pickup as u64 * n;
+    }
+
     fn standing_pieces(&self) -> u64 {
         let mut n = 0u64;
         for &id in &self.tower_feet { let (c, mut y) = (id_c(id), id_y(id)); while self.w.get(TOWER, c, y) { n += 1; y += 1; } }
@@ -2456,6 +2506,7 @@ impl<'a> Bot<'a> {
             if self.pol.strips > 0 && plain && self.st.placed > p0 && !self.w.get(NEED, c, y) { self.strip(c, y); }
         }
         self.st.main_ticks = self.ticks;
+        if std::env::var_os("FS_PHCPU").is_some() { eprintln!("PHCPU main {} ms", self.t_start.elapsed().as_millis()); }
         { let s = &self.st; let mut m = [s.moves, s.virtual_routes, s.move_ticks, s.virt_ticks, s.trip_ticks, s.walk_tries, 0, 0, 0, 0, 0, 0, 0, 0]; for k in 0..8 { m[6 + k] = s.mvh[k]; } self.st.mp = m; }
         self.main_done = true;
         self.st.ph[0] = self.st.scaffold_placed;

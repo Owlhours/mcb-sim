@@ -58,6 +58,8 @@ pub struct World<'a> {
     pub skipped_unplaceable: u32,
     /// (WINGS) scaffolding pieces put out sideways: how many pieces they hang through on a column that stands
     pub hang: std::collections::HashMap<u32, u8>,
+    /// changes made to the world (every set and clear)
+    pub ver: u64,
 }
 
 #[inline(always)]
@@ -79,7 +81,7 @@ impl<'a> World<'a> {
         let ny = b.sy + 1 + TOP_PAD;
         let w = ny.div_ceil(64);
         let mut wd = World { nx, nz, ny, w, ox: MARGIN + 1, oz: north, sx: b.sx, sy: b.sy, sz: b.sz, pl: vec![0u64; nx * nz * w * 8], judged: vec![0u64; nx * nz * w],
-            cells: &b.packed, lb: b.lb, pmask: if b.lb == 1 { 0xffff } else { 0xff }, pal: &b.pal, colbase: vec![u32::MAX; nx * nz], inv_nx: (1u64 << 40) / nx as u64 + 1, depot_cols, skipped_unplaceable: b.unplaceable, hang: Default::default() };
+            cells: &b.packed, lb: b.lb, pmask: if b.lb == 1 { 0xffff } else { 0xff }, pal: &b.pal, colbase: vec![u32::MAX; nx * nz], inv_nx: (1u64 << 40) / nx as u64 + 1, depot_cols, skipped_unplaceable: b.unplaceable, hang: Default::default(), ver: 0 };
         // ground everywhere, walls on the outer ring
         for gz in 0..nz { for gx in 0..nx {
             let c = gz * nx + gx;
@@ -119,9 +121,9 @@ impl<'a> World<'a> {
     #[inline(always)]
     pub fn get(&self, plane: usize, c: usize, y: usize) -> bool { (self.word(plane, c, y >> 6) >> (y & 63)) & 1 != 0 }
     #[inline(always)]
-    pub fn set(&mut self, plane: usize, c: usize, y: usize) { let i = (c * self.w + (y >> 6)) * 8 + plane; self.pl[i] |= 1u64 << (y & 63); }
+    pub fn set(&mut self, plane: usize, c: usize, y: usize) { self.ver += 1; let i = (c * self.w + (y >> 6)) * 8 + plane; self.pl[i] |= 1u64 << (y & 63); }
     #[inline(always)]
-    pub fn clear(&mut self, plane: usize, c: usize, y: usize) { let i = (c * self.w + (y >> 6)) * 8 + plane; self.pl[i] &= !(1u64 << (y & 63)); }
+    pub fn clear(&mut self, plane: usize, c: usize, y: usize) { self.ver += 1; let i = (c * self.w + (y >> 6)) * 8 + plane; self.pl[i] &= !(1u64 << (y & 63)); }
 
     /// Bits of a plane from `y0` upward: bit i is cell `y0 + i`. At least 16 bits are valid (cells above the world read 0).
     #[inline(always)]

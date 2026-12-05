@@ -75,10 +75,12 @@ pub struct Times {
     pub tower_fast: u32,
     /// (clean-up) ticks per piece taken, and per level of its height in tenths
     pub clean_visit: u32, pub clean_dy: u32,
+    /// (capped env) per piece taken down and picked up again
+    pub pickup: u32,
 }
 impl Default for Times {
     fn default() -> Times {
-        Times { mv: [4, 12, 12, 14, 10, 9, 18, 170, 12], route: 5, arrive: 14, place: 1, self_place: 8, lean: 6, break_loose: 13, break_tower: 1, chest_open: 4, chest_stack: 1, wfail: 20, wfail_pct: 30, wfail_lean_pct: 85, wfail_clean: 40, cfail: 4, cfail_after: 20, tower_fast: 3, clean_visit: 0, clean_dy: 30 }
+        Times { mv: [4, 12, 12, 14, 10, 9, 18, 170, 12], route: 5, arrive: 14, place: 1, self_place: 8, lean: 6, break_loose: 13, break_tower: 1, chest_open: 4, chest_stack: 1, wfail: 20, wfail_pct: 30, wfail_lean_pct: 85, wfail_clean: 40, cfail: 4, cfail_after: 20, tower_fast: 3, clean_visit: 0, clean_dy: 30, pickup: 4 }
     }
 }
 

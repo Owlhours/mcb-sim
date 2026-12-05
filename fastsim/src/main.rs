@@ -26,7 +26,7 @@ fn set_cost(k: &mut nav::Costs, t: &mut nav::Times, name: &str, v: u32) {
         "t_self_place" => t.self_place = v, "t_lean" => t.lean = v, "t_break_loose" => t.break_loose = v, "t_break_tower" => t.break_tower = v,
         "t_chest_open" => t.chest_open = v, "t_chest_stack" => t.chest_stack = v,
         "t_wfail" => t.wfail = v, "t_wfail_pct" => t.wfail_pct = v, "t_wfail_lean_pct" => t.wfail_lean_pct = v, "t_wfail_clean" => t.wfail_clean = v,
-        "t_cfail" => t.cfail = v, "t_cfail_after" => t.cfail_after = v, "t_tower_fast" => t.tower_fast = v, "t_clean_visit" => t.clean_visit = v, "t_clean_dy" => t.clean_dy = v,
+        "t_cfail" => t.cfail = v, "t_cfail_after" => t.cfail_after = v, "t_tower_fast" => t.tower_fast = v, "t_clean_visit" => t.clean_visit = v, "t_clean_dy" => t.clean_dy = v, "t_pickup" => t.pickup = v,
         _ => panic!("unknown cost {name}"),
     }
 }
@@ -72,6 +72,7 @@ fn main() {
                     "--any-lean" => pol.lean_full = false,
                     "--keep-bridges" => pol.rope = false,
                     "--charge-climb" => pol.free_climb = false,
+                    "--free-climb" => pol.free_climb = true,
                     "--strips" => { pol.strips = args[i + 1].parse().unwrap(); i += 1; }
                     "--strip-tick10" => { pol.strip_tick10 = args[i + 1].parse().unwrap(); i += 1; }
                     "--strip-min" => { pol.strip_min = args[i + 1].parse().unwrap(); i += 1; }
@@ -104,6 +105,7 @@ fn main() {
                     "--wings-pace" => pol.wings = 1,
                     "--no-fasttower" => pol.fasttower = false,
                     "--old-eg" => pol.eg_micro = false,
+                    "--capped" => { let v: Vec<u32> = args[i + 1].split(',').map(|s| s.parse().unwrap()).collect(); pol.cap_loose = v[0]; pol.cap_tower = v[1]; if v.len() > 2 { pol.cap_loss = v[2]; } i += 1; }
                     "--attach-pen" => { pol.attach_pen = args[i + 1].parse().unwrap(); i += 1; }
                     "--pick-dy" => { pol.pick_dy = args[i + 1].parse().unwrap(); i += 1; }
                     "--pick-uncarried" => { pol.pick_uncarried = args[i + 1].parse().unwrap(); i += 1; }
@@ -191,11 +193,11 @@ fn main() {
                 let rtf = ticks as f64 / 20.0 / (ns as f64 / 1e9);
                 rtfs.push(rtf);
                 all_ticks += ticks; all_ns += ns;
-                writeln!(out, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.0}\tmain={};shut={};picks={};forced={};virtual={};chained={};helpers={};putOff={};fromHere={};self={};moves={};plans={};planFails={};searches={};expanded={};fails={};expandedFail={};noWay={};outOfStock={};broken={};tripTicks={};moveTicks={};cleanTicks={};leftLoose={};worst={:.3};aAsked={};aNo={};aUnknown={};aMined={};aNs={};pAsked={};pNo={};pUnknown={};wings={};coverMoves={};coverPlaced={};sk={}/{}/{}/{};colPieces={};mv={};cleanVisits={};cleanY={}",
+                writeln!(out, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.0}\tmain={};shut={};picks={};forced={};virtual={};chained={};helpers={};putOff={};fromHere={};self={};moves={};plans={};planFails={};searches={};expanded={};fails={};expandedFail={};noWay={};outOfStock={};broken={};tripTicks={};moveTicks={};cleanTicks={};leftLoose={};worst={:.3};aAsked={};aNo={};aUnknown={};aMined={};aNs={};pAsked={};pNo={};pUnknown={};wings={};coverMoves={};coverPlaced={};sk={}/{}/{}/{};colPieces={};mv={};cleanVisits={};cleanY={};dropsLost={}",
                     b.hash, if j.pass { "PASS" } else { "FAIL" }, status, b.blocks, ticks, st.placed + st.scaffold_placed, st.skipped, j.missing, j.leftover, j.sections, j.failed,
                     st.trips, st.scaffold_placed, sim_ns / repeat as u64, setup_ns / repeat as u64, rtf,
                     st.main_ticks, st.shut, st.picks, st.forced, st.virtual_routes, st.chained, st.helpers, st.put_off, st.from_here, st.self_placed, st.moves, st.plans, st.plan_fails, searches, expanded, fails, expanded_fail, st.no_way, st.out_of_stock, st.broken,
-                    st.trip_ticks, st.move_ticks, st.cleanup_ticks, j.left_loose, j.worst, st.a_asked, st.a_no, st.a_unknown, st.a_mined, st.a_ns, st.p_asked, st.p_no, st.p_unknown, st.wings, st.cover_moves, st.cover_placed, st.sk[0], st.sk[1], st.sk[2], st.sk[3], st.sk[4], st.mvh.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("/"), st.clean_visits, st.clean_ysum).unwrap();
+                    st.trip_ticks, st.move_ticks, st.cleanup_ticks, j.left_loose, j.worst, st.a_asked, st.a_no, st.a_unknown, st.a_mined, st.a_ns, st.p_asked, st.p_no, st.p_unknown, st.wings, st.cover_moves, st.cover_placed, st.sk[0], st.sk[1], st.sk[2], st.sk[3], st.sk[4], st.mvh.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("/"), st.clean_visits, st.clean_ysum, st.drops_lost).unwrap();
                 if pol.ledger || pol.strips > 0 { eprintln!("LED\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", b.hash, if j.pass { "PASS" } else { "FAIL" }, status, b.blocks, ticks, st.main_ticks, st.led[0][0], st.led[0][1], st.led[1][0], st.led[1][1], st.led[2][0], st.led[2][1], st.strip_runs, st.strip_walk, st.ph[0], st.cleanup_ticks); }
             }
             rtfs.sort_by(|a, b| a.partial_cmp(b).unwrap());
