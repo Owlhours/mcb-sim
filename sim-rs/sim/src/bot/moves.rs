@@ -148,6 +148,8 @@ impl Bot {
                     if self.g.inside(px, yy, pz) { self.exit_cells.insert(self.g.idx(px, yy, pz) as i32); }
                     if k > 0 && self.g.inside(self.nav.path[k * 3 - 3], yy, self.nav.path[k * 3 - 1]) { self.exit_cells.insert(self.g.idx(self.nav.path[k * 3 - 3], yy, self.nav.path[k * 3 - 1]) as i32); }
                 }
+                // (GAP: the cells a jump passes through)
+                if k > 0 && self.nav.mv[k] == nav::GAP { let mut v = Vec::new(); let p = self.nav.path.clone(); self.gap_cells(&p, k, &mut v); for c in v { self.exit_cells.insert(c); } }
             }
             self.exit_valid = true;
         }
@@ -215,6 +217,8 @@ impl Bot {
                     if self.g.inside(px, yy, pz) { self.exit_cells.insert(self.g.idx(px, yy, pz) as i32); }
                     if k > 0 && self.g.inside(self.nav.path[k * 3 - 3], yy, self.nav.path[k * 3 - 1]) { self.exit_cells.insert(self.g.idx(self.nav.path[k * 3 - 3], yy, self.nav.path[k * 3 - 1]) as i32); }
                 }
+                // (GAP: the cells a jump passes through)
+                if k > 0 && self.nav.mv[k] == nav::GAP { let mut v = Vec::new(); let p = self.nav.path.clone(); self.gap_cells(&p, k, &mut v); for c in v { self.exit_cells.insert(c); } }
             }
             self.exit_valid = true;
         }
@@ -652,6 +656,7 @@ impl Bot {
         self.end_lean();
         let mut gy = if st.cap { st.y - 1 } else { st.y };
         if st.cap && self.cx() == st.x && self.cy() == st.y && self.cz() == st.z && self.c.on_ground() && self.scaffold.contains(self.g.idx(st.x, st.y - 1, st.z) as i32) && !self.g.is_tower(st.x, st.y - 1, st.z) { gy = st.y; }
+        let mut plain_only = false;   // (ROPE_STAY: the rope was kept for a plain way - the way taken must be that one)
         if !(self.cx() == st.x && self.cy() == gy && self.cz() == st.z && self.c.on_ground()) {
             self.sweep_here();
             self.sl_depart();
@@ -660,7 +665,21 @@ impl Bot {
             self.sl_cover();
             if !self.rope.is_empty() {
                 let top = self.rope[self.rope.len() - 1];
-                let keep = !st.cap && top[0] == nav::PILLAR as i32 && st.x == top[4] && st.z == top[6] && st.y > top[5] && self.cx() == top[4] && self.cz() == top[6];
+                let mut keep = !st.cap && top[0] == nav::PILLAR as i32 && st.x == top[4] && st.z == top[6] && st.y > top[5] && self.cx() == top[4] && self.cz() == top[6];
+                // KEEP_NEAR (q3c, MCB_KEEP2; finite supply only): the next stance is close to where the bot stands now
+                // and not below it: the rope stays and the way goes on from here
+                let sw = crate::sw::sw();
+                // (m0 ROPE_STAY: no rope is kept under a new column somewhere else)
+                let new_col = sw.rope_stay && st.column > 0 && st.moss && !(st.x == top[4] && st.z == top[6]);
+                if !keep && !new_col && sw.keep_near && self.pickup_mode() && !st.cap && self.c.on_ground() && st.y >= self.cy() - 1
+                    && (st.x - self.cx()).abs().max((st.z - self.cz()).abs()) <= sw.keep_near_d && (self.rope.len() as i32) < sw.keep_max
+                    && self.count(self.scaffold_item) >= 8 + (st.x - self.cx()).abs() + (st.z - self.cz()).abs() + 0.max(st.y - self.cy()) { keep = true; self.mi.keep_used += 1; }
+                // ROPE_STAY (m0, climb; finite supply only): the next stance can be walked to from here without a temporary
+                // block: the rope stays standing as the way down for later
+                if !keep && !self.keep_rope && !new_col && sw.rope_stay && (self.finite_supply() || sw.rope_stay_depot) && !self.cleaning && !self.main_done && self.c.on_ground() && self.rope.len() < 96
+                    && { let lc = if !self.pickup_mode() { i32::MAX } else { self.count(self.scaffold_item) }; lc >= 24 } && gy <= top[5] + 1000 && self.cy() <= top[5] + 1000
+                    && self.plain_way(st.x, gy, st.z, top[5] - 1000)
+                    && self.plain_way_from(st.x, gy, st.z, top[4], top[5], top[6]) { keep = true; self.mi.rope_stays += 1; plain_only = true; }
                 if !keep && !self.keep_rope { self.undo_rope(); }
             }
 
@@ -674,7 +693,10 @@ impl Bot {
             }
             self.towers_off = st.moss;
             self.nav.extra_effort = st.column * 400;
+            let nsn_was = self.no_scaffold_nav;
+            if plain_only { self.no_scaffold_nav = true; }
             let r = self.go_to_travel(st, gy);
+            self.no_scaffold_nav = nsn_was;
             self.no_wings = false;
             self.sl_arrive(st, r);
             self.fd_arrive(r);
@@ -696,6 +718,26 @@ impl Bot {
             return self.lean(st.x, st.y, st.z, st.lean as usize);
         }
         true
+    }
+
+    /// Moves.plainWay (ROPE_STAY): a way from here to (x,y,z) with no temporary block put up, never lower than min_y
+    fn plain_way(&mut self, x: i32, y: i32, z: i32, min_y: i32) -> bool {
+        let (on, mine_was) = (self.nav.towers_on, self.nav.mine);
+        self.nav.towers_on = false; self.nav.mine = false;
+        self.nav.start_h = if self.c.on_ground() { (super::jround((self.c.y() - self.cy() as f64) * 16.0) as i32).clamp(0, 15) } else { -1 };
+        let mut ok = self.nav_search(self.cx(), self.cy(), self.cz(), x, y, z, 6000, false);
+        if ok { for k in 0..self.nav.length { if self.nav.path[3 * k + 1] < min_y { ok = false; break; } } }
+        self.nav.towers_on = on; self.nav.mine = mine_was;
+        ok
+    }
+    /// Moves.plainWayFrom (ROPE_STAY_BACK)
+    fn plain_way_from(&mut self, sx: i32, sy: i32, sz: i32, x: i32, y: i32, z: i32) -> bool {
+        let (on, mine_was) = (self.nav.towers_on, self.nav.mine);
+        self.nav.towers_on = false; self.nav.mine = false;
+        self.nav.start_h = 0;
+        let ok = self.nav_search(sx, sy, sz, x, y, z, 6000, false);
+        self.nav.towers_on = on; self.nav.mine = mine_was;
+        ok
     }
 
     fn go_to_travel(&mut self, st: &Stance, gy: i32) -> bool {
@@ -721,7 +763,7 @@ impl Bot {
             let mut k = 1;
             while k < self.nav.length && !one_way {
                 let m = self.nav.mv[k];
-                one_way = m == nav::DROP || ((m == nav::WALK || m == nav::LADDER) && self.nav.path[k * 3 + 1] < self.nav.path[k * 3 - 2]);
+                one_way = m == nav::DROP || m == nav::SLIDE || m == nav::GAP || ((m == nav::WALK || m == nav::LADDER) && self.nav.path[k * 3 + 1] < self.nav.path[k * 3 - 2]);
                 k += 1;
             }
             if one_way && !self.way_out(st.x, gy, st.z, self.accept_traps) { self.traps_avoided += 1; return false; }
@@ -789,7 +831,7 @@ impl Bot {
             let ts = self.t_step as usize;
             let m = self.t_move[ts];
             let loose = (m == nav::BRIDGE || m == nav::PILLAR) && self.count(self.scaffold_item) > 0;
-            if loose || m == nav::WING || m == nav::MINE || m == nav::CLEAR || m == nav::DIG {
+            if loose || m == nav::WING || m == nav::STILT || m == nav::MINE || m == nav::CLEAR || m == nav::DIG {
                 let (a, b) = (ts * 3 - 3, ts * 3);
                 let tp = &self.t_path;
                 if self.g.inside(tp[a], tp[a + 1], tp[a + 2]) && self.g.inside(tp[b], tp[b + 1], tp[b + 2]) {
@@ -828,6 +870,9 @@ impl Bot {
                 let (x, y, z) = (path[i * 3], path[i * 3 + 1] - 1, path[i * 3 + 2]);
                 let p_ok = self.pillar(x, y, z);
                 if p_ok { self.rope.push([nav::PILLAR as i32, x, y, z, x, y + 1, z, self.g.idx(x, y, z) as i32]); }
+                // CLIMB_SWEEP (m0, climb; finite supply only): on each level of the climb, what can be placed from there goes now
+                let sw = crate::sw::sw();
+                if p_ok && sw.climb_sweep && !self.restocking && (self.finite_supply() || sw.climb_sweep_depot) { self.climb_sweep_at(&path, i, n); }
                 if !p_ok { return self.fail("pillar"); }
                 i += 1;
             } else if m == nav::BRIDGE {
@@ -855,7 +900,7 @@ impl Bot {
                 // straight down: break the block underfoot and fall
                 let (x, mut y, z) = (path[i * 3 - 3], path[i * 3 - 2], path[i * 3 - 1]);
                 // standing on something low in the own cell: that is what goes (on a post below: the post)
-                if self.g.stand16(x, y, z) > 0 && !(crate::rev::rev().a1 && self.g.passable(x, y, z)) { y += 1; }
+                if self.g.stand16(x, y, z) > 0 && (!(crate::rev::rev().a1 && self.g.passable(x, y, z)) || (crate::sw::sw().mine_fix && self.g.get(x, y, z) != 0)) { y += 1; }   // (m0 MINE_FIX: also when that something is passable)
                 let w = self.g.get(x, y - 1, z);
                 if !self.centre(x, y - if self.g.stand16(x, y - 1, z) > 0 { 1 } else { 0 }, z) { return self.fail("centre before mining down"); }
                 let on_top = self.g.get(x, y, z);
@@ -903,7 +948,19 @@ impl Bot {
                 let t_ok = self.tower(x, path[(i - 1) * 3 + 1], z, to_y);
                 if !t_ok { return self.fail("tower"); }
                 i = j;
-            } else if m == nav::WING {
+            } else if m == nav::GAP {
+                let (a, b) = (i * 3 - 3, i * 3);
+                if !self.gap_jump(path[a], path[a + 1], path[a + 2], path[b], path[b + 1], path[b + 2]) {
+                    if self.g.inside(path[a], path[a + 1], path[a + 2]) && self.g.inside(path[b], path[b + 1], path[b + 2]) {
+                        let e = nav::edge(self.g.idx(path[a], path[a + 1], path[a + 2]) as i32, self.g.idx(path[b], path[b + 1], path[b + 2]) as i32);
+                        self.nav.blocked_edges.insert(e);
+                    }
+                    self.unreachable.clear();
+                    return self.fail("gap jump");
+                }
+                i += 1;
+            } else if m == nav::WING || m == nav::STILT {
+                if m == nav::STILT && !self.stilt(path[i * 3 - 3], path[i * 3 - 2], path[i * 3 - 1]) { return self.fail("stilt"); }
                 if !self.wing(path[i * 3 - 3], path[i * 3 - 2], path[i * 3 - 1], path[i * 3], path[i * 3 + 2]) { return self.fail("walkway piece"); }
                 i += 1;
             } else if m == nav::DESCEND {
@@ -1135,6 +1192,8 @@ impl Bot {
     pub fn tower(&mut self, x: i32, y: i32, z: i32, to_y: i32) -> bool { let _ag = super::nav::act("move: putting up a column");
         let tb = t();
         if !self.centre(x, y, z) || !self.middle(x, z) { return false; }
+        let fast_tower = crate::sw::sw().fast_tower;
+        let mut last_pitch = f32::NAN;
         for _guard in 0..800 {
             if !self.c.on_ground() { self.settle(); }
             if self.cx() != x || self.cz() != z { return false; }
@@ -1155,10 +1214,12 @@ impl Bot {
             else if s_here && !s_below { pitch = 90.0; sneak = true; }
             else if !s_here && !s_below { pitch = 90.0; sneak = tb.interactive[self.g.get(x, f - 1, z) as usize]; }
             else { if !self.descend(x, f - 1, z) { return self.fail("tower: could not get into the column"); } continue; }
+            // FASTTOWER (sl): from inside the column the next pieces go up one per tick, without the look tick and the waits
+            let fast = fast_tower && !sneak && pitch == -90.0 && last_pitch == -90.0 && self.c.pitch() == -90.0;
             if sneak { self.c.keys(false, false, false, false, false, true, false); self.tick(); self.tick(); }
             let yaw = self.c.yaw();
             self.c.look(yaw, pitch);
-            self.tick();
+            if !fast { self.tick(); }
             let hit = self.c.pick(self.c.yaw(), pitch);
             let mut ok = false;
             if let Some(h) = hit {
@@ -1174,10 +1235,37 @@ impl Bot {
             self.ev_placed(x, next, z);
             super::scafdiag::set_move("tower");
             self.add_scaffold(x, next, z);
-            self.tick(); self.tick();
+            last_pitch = pitch;
+            if !fast_tower || pitch != -90.0 { self.tick(); self.tick(); }
         }
         if self.cy() == to_y && self.c.on_ground() { return true; }
         if self.cy() > to_y { self.descend(x, to_y, z) } else { self.climb(x, to_y, z) }
+    }
+
+    /// STILT (sl): standing in cell (px,py,pz) on a walkway piece at its limit, put a loose block under that piece by
+    /// clicking the piece's bottom face (a forced hit). The walkway counts from 0 again once the game has re-read it.
+    pub fn stilt(&mut self, px: i32, py: i32, pz: i32) -> bool { let _ag = super::nav::act("move: putting up a column");
+        if self.count(self.scaffold_item) == 0 || !self.hold(self.scaffold_item) { return false; }
+        if !self.centre(px, py, pz) || !self.middle(px, pz) { return false; }
+        if !self.c.on_ground() { self.settle(); }
+        let sy = py - 2;
+        if self.cx() != px || self.cy() != py || self.cz() != pz || !self.g.is_tower(px, py - 1, pz) || self.g.get(px, sy, pz) != 0 { return false; }
+        let hit = crate::physics::Hit { pos: crate::geom::p(px, py - 1, pz), face: 0, loc: [px as f64 + 0.5, (py - 1) as f64, pz as f64 + 0.5], inside: false };
+        let pred = self.oracle.predict(&self.c.w, self.scaffold_item, hit.pos, hit.face, hit.loc, hit.inside, self.c.yaw(), 90.0, false);
+        let pa = self.oracle.placed_at;
+        if pred == 0 || pa.x != px || pa.y != sy || pa.z != pz { self.mi.stilt_fails += 1; return false; }
+        let yaw = self.c.yaw();
+        self.c.look(yaw, 90.0);
+        self.c.force_hit(hit);
+        self.c.click_use();
+        self.tick();
+        if self.g.get(px, sy, pz) == 0 { self.tick(); }
+        if self.g.get(px, sy, pz) == 0 { self.mi.stilt_fails += 1; return false; }
+        self.placed += 1; self.mi.n_stilts += 1;
+        self.ev_placed(px, sy, pz);
+        self.add_scaffold(px, sy, pz);
+        self.tick(); self.tick();
+        true
     }
 
     /// (candidate `walkway`) Standing in cell (px,py,pz) on the top piece of a scaffolding column: put a piece of

@@ -40,6 +40,7 @@ impl Bot {
         self.nav.mine = keep;
         self.g.put(i, old);
         if found < 0 { return false; }
+        if self.mi.climb_sweeping { return true; }   // (m0 CLIMB_SWEEP: not in the middle of a climb - the cell waits)
         if self.watch.is_some() { self.wlog(&format!("rescueTowers: column at {} would be closed in by {}", self.rel(self.g.x_of(found as usize), self.g.y_of(found as usize), self.g.z_of(found as usize)), self.rel(x, y, z))); }
         self.rescuing = true;
         if self.remove_scaffold(found as usize) { self.towers_rescued += 1; } else { self.rescue_failed.insert(found); }
@@ -47,12 +48,24 @@ impl Bot {
         true
     }
 
-    pub fn undo_rope(&mut self) { let _ag = super::nav::act("taking own pillar down");
+    /// Builder.undoRope (q-improve ROPE_LITTER: marks the taking-in for behind_pace) around Scaffolds.undoRope.
+    pub fn undo_rope(&mut self) {
+        let was = self.mi.undoing_rope;
+        self.mi.undoing_rope = true;
+        self.undo_rope0();
+        self.mi.undoing_rope = was;
+    }
+    fn undo_rope0(&mut self) { let _ag = super::nav::act("taking own pillar down");
         self.towers_off = true;
+        let had = self.rope.len();
         let hd_was = super::hungdiag::set_ctx("undo");
         self.undo_rope_impl();
         super::hungdiag::set_ctx(hd_was);
         self.towers_off = false;
+        // THRIFT / PICKUP (q-improve, q3c): what fell from the pieces it broke lies close by
+        let st = crate::sw::sw().stage;
+        if st >= 2 && had > 0 && self.pickup_mode() { self.collect_fresh(); }
+        else if st >= 1 && had > 0 && self.thrifty() { self.collect_drops(0, false); }
     }
 
     fn undo_rope_impl(&mut self) {
@@ -69,7 +82,10 @@ impl Bot {
             // third of all ticks of builds that run out of time. Applied to every build it cost as many as it won.)
             // (candidate `ropefar3`, from E's rope study: the same in every build, at 3 blocks; `behind_pace` is still asked
             // first, so its latch moves as before)
-            if !there && !self.cleaning && !self.main_done && crate::rev::rev().rope_far && crate::ckpt::armed(self.ticks) && (self.behind_pace() || crate::cand::on("ropefar3")) {
+            // TAKE_BACK (q3c; with KEEP_NEAR + KEEP_BACK too): with a finite supply the bot walks back for its way
+            let sw = crate::sw::sw();
+            let take_back = crate::rev::rev().rope_far && sw.stage >= 2 && (sw.take_back || (sw.keep_near && sw.keep_back)) && self.pickup_mode();
+            if !take_back && !there && !self.cleaning && !self.main_done && crate::rev::rev().rope_far && crate::ckpt::armed(self.ticks) && (self.behind_pace() || crate::cand::on("ropefar3")) {
                 let far = if crate::cand::on("ropefar3") { 3 } else { rope_far() };
                 if (self.cx() - e[4]).abs() + (self.cy() - e[5]).abs() + (self.cz() - e[6]).abs() >= far {
                     self.rope_orphaned += self.rope.len() as i64;
@@ -81,7 +97,9 @@ impl Bot {
             if !there {
                 self.nav.start_h = if self.c.on_ground() { (super::jround((self.c.y() - self.cy() as f64) * 16.0) as i32).clamp(0, 15) } else { -1 };
                 let _ag = super::nav::act("own pillar: getting back to it");
-                there = self.nav_search(self.cx(), self.cy(), self.cz(), e[4], e[5], e[6], 3000, false) && self.travel();
+                // (m0 ROPE_STAY: once a rope has been kept, the way back may be long)
+                let budget = if crate::sw::sw().rope_stay && self.mi.rope_stays > 0 { crate::sw::sw().rope_stay_back_n } else { 3000 };
+                there = self.nav_search(self.cx(), self.cy(), self.cz(), e[4], e[5], e[6], budget, false) && self.travel();
                 if !there && self.cleaning && !self.no_scaffold_nav && self.c.on_ground() && crate::rev::rev().hung_back && crate::ckpt::armed(self.ticks)
                     && hung_worth(self.rope.len() as i64, (e[5] - self.g.oy).max(1) as i64) && self.behind_pace() {
                     there = self.hung_way_back(e[4], e[5], e[6]);
@@ -108,6 +126,10 @@ impl Bot {
                         let eye = self.c.eye();
                         ok = self.find_break(bx, by, bz, eye[0], eye[1], eye[2]) && { let cl = self.click.clone(); self.break_block(bx, by, bz, cl.ax, cl.ay, cl.az, 80) };
                     }
+                    // SAFE_UNDO (m0, climb): the way back was built over and the piece hangs high, with more of the rope to come:
+                    // from another stand beside it, not by breaking it under the feet
+                    if !ok && crate::sw::sw().safe_undo && self.scaffold.contains(cell) && self.cx() == bx && self.cy() == by + 1 && self.cz() == bz && self.c.on_ground()
+                        && self.rope.len() > 1 && self.air_below(bx, by, bz) > 3 { ok = self.undo_from_beside(bx, by, bz); if ok { self.mi.safe_undos += 1; } else { self.mi.safe_undo_fails += 1; } }
                     if !ok && self.scaffold.contains(cell) && self.cx() == bx && self.cy() == by + 1 && self.cz() == bz && self.c.on_ground() {
                         // (candidate `nostrand`) the step back failed: not the bridge end under its own feet when that
                         // drops the bot where it has no way back (9 blocks down a shaft onto hoppers); the rest of the
@@ -123,6 +145,24 @@ impl Bot {
                 let eye = self.c.eye();
                 ok = self.find_break(bx, by, bz, eye[0], eye[1], eye[2]) && { let cl = self.click.clone(); self.break_block(bx, by, bz, cl.ax, cl.ay, cl.az, 80) };
                 if ok { let mut n = 0; while n < 60 && !self.c.on_ground() { self.tick(); n += 1; } self.settle(); }
+            }
+            // STEP_OFF (sl, MCB_STEPOFF): the piece is the one the bot stands on and could not be taken: the bot steps off
+            // to any stance it can walk to with nothing new put up and takes the piece from beside it; failing that (a
+            // one-piece island), at nearly full health, from under the feet with one block more of fall allowed
+            if !ok && crate::sw::sw().step_off && self.scaffold.contains(cell) && self.c.on_ground() && self.cx() == bx && self.cy() == by + 1 && self.cz() == bz && !self.rope.is_empty() {
+                let (nsn, kr) = (self.no_scaffold_nav, self.keep_rope);
+                self.no_scaffold_nav = true;
+                self.keep_rope = true;
+                self.mi.step_off_tries += 1;
+                ok = self.remove_scaffold(cell as usize);
+                self.no_scaffold_nav = nsn; self.keep_rope = kr;
+                if !ok && self.scaffold.contains(cell) && self.c.on_ground() && self.cx() == bx && self.cy() == by + 1 && self.cz() == bz && self.c.pl.health >= 18.0
+                    && !(self.nostrand() && self.strands_without(cell as usize)) {
+                    // (fallSlack16: only the fall-damage rule reads it, and the depot has none)
+                    ok = self.break_underfoot(bx, by + 1, bz, bx, by, bz);
+                    if ok { self.mi.step_off_falls += 1; }
+                }
+                if ok { self.mi.step_offs += 1; }
             }
             if !ok && self.scaffold.contains(cell) {
                 if super::hungdiag::on() {
@@ -212,6 +252,35 @@ impl Bot {
     }
 
     /// (revision `nostrand`; candidate `nostrand2`: the same rule, its question asked `quietly`) Is it on?
+    /// Scaffolds.airBelow (SAFE_UNDO)
+    /// (Builder.airBelow, m0 bridging, overrides Scaffolds.airBelow of the climb patch - the Java call in SAFE_UNDO
+    /// dispatches to it): empty levels under (x,y,z)
+    pub fn air_below(&self, x: i32, y: i32, z: i32) -> i32 { let mut d = 0; let mut yy = y - 1; while yy >= self.g.y0 && self.g.is_air(x, yy, z) { d += 1; yy -= 1; } d }
+
+    /// Scaffolds.undoFromBeside (SAFE_UNDO): walks (no temporary blocks) to a stand next to the piece and breaks it from there.
+    fn undo_from_beside(&mut self, bx: i32, by: i32, bz: i32) -> bool {
+        let piece = self.g.idx(bx, by, bz);
+        for dyy in [1, 2, 0] { for o in super::state::ring().iter() {
+            if o[0].abs() > 1 || o[1].abs() > 1 || (o[0] == 0 && o[1] == 0) { continue; }
+            let (nx, ny, nz) = (bx + o[0], by + dyy, bz + o[1]);
+            if !self.g.inside(nx, ny, nz) || self.g.stand16(nx, ny, nz) < 0 { continue; }
+            if self.g.inside(nx, ny - 1, nz) && self.g.idx(nx, ny - 1, nz) == piece { continue; }
+            self.nav.start_h = if self.c.on_ground() { (super::jround((self.c.y() - self.cy() as f64) * 16.0) as i32).clamp(0, 15) } else { -1 };
+            let on = self.nav.towers_on; self.nav.towers_on = false;
+            let found = self.nav_search(self.cx(), self.cy(), self.cz(), nx, ny, nz, 400, false);
+            self.nav.towers_on = on;
+            if !found { continue; }
+            let mut over = false;
+            let mut k = 1;
+            while k < self.nav.length && !over { over = self.nav.path[3 * k] == bx && self.nav.path[3 * k + 2] == bz && self.nav.path[3 * k + 1] == by + 1; k += 1; }
+            if over || !self.travel() { continue; }
+            self.settle();
+            let eye = self.c.eye();
+            if self.find_break(bx, by, bz, eye[0], eye[1], eye[2]) { let cl = self.click.clone(); if self.break_block(bx, by, bz, cl.ax, cl.ay, cl.az, 80) { return true; } }
+        } }
+        false
+    }
+
     pub fn nostrand(&self) -> bool { crate::rev::rev().no_strand || (crate::cand::on("nostrand2") && crate::ckpt::armed(self.ticks)) }
 
     /// (candidate `nostrand`) With the temporary block in `cell` (the one the bot stands on) gone in thought: would the
@@ -245,6 +314,12 @@ impl Bot {
     }
 
     pub fn remove_scaffold(&mut self, i: usize) -> bool {
+        let ok = self.remove_scaffold0(i);
+        // (q3c PICKUP: what the taking down dropped lies close by)
+        if ok && crate::sw::sw().stage >= 2 && self.pickup_mode() { self.collect_fresh(); }
+        ok
+    }
+    fn remove_scaffold0(&mut self, i: usize) -> bool {
         let rv = crate::rev::rev();
         self.check_scaffold();
         // while building: a temporary block (or column) that is the bot's only way out of where it stands stays for

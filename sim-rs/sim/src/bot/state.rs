@@ -46,9 +46,13 @@ pub struct Click {
     pub nx: i32, pub ny: i32, pub nz: i32, pub face: i32,
     pub ax: f64, pub ay: f64, pub az: f64,
     pub yaw: f32, pub pitch: f32,
+    /// (q3c Click.forced; ANYFACE) the click is sent as a forced hit: no ray from the eye needs to reach it
+    pub forced: bool,
 }
 
 pub struct Bot {
+    /// what MCB Builder's history added (bot/mi.rs)
+    pub mi: super::mi::Mi,
     pub c: Sim,
     pub g: Grid,
     pub oracle: Oracle,
@@ -297,7 +301,7 @@ impl Bot {
         let nav = Nav::new(ncell);
         let chest = tb.default_of("chest");
         let mut b = Bot {
-            c, g, oracle, ray: Ray::default(),
+            mi: Default::default(), c, g, oracle, ray: Ray::default(),
             ticks: 0, max_ticks: i64::MAX, stop_at: 0, snap_at: std::env::var("MCSIM_SNAP").ok().and_then(|v| v.split(',').next().and_then(|x| x.parse().ok())).unwrap_or(0), snap_r: std::env::var("MCSIM_SNAP").ok().and_then(|v| v.split(',').nth(1).and_then(|x| x.parse().ok())).unwrap_or(5), placed: 0, broken: 0, failed_clicks: 0, verbose: false, inventory_open_by_me: false, failed_step: -1, hold_sneak: false,
             hotbar_use: 0, hotbar_stamp: [0; 9], reach: 4.5, click: Click::default(), fd_no_occl: false,
             stock, scaffold_item, scaffold_state, tower_item: *tb.item_by_name.get("scaffolding").unwrap(), nav, scaffold: IntSet::new(),
@@ -435,9 +439,11 @@ impl Bot {
         if tb.technical[state as usize] && self.piston_faces(x, y, z) { self.machine_live = true; if self.g.tgt[i] != 0 { self.pushed_into.insert(i as i32); } }
         if !tb.air[state as usize] && !self.main_done && self.door_waiters.contains_key(&(i as i32)) { self.door_events.push(i as i32); }
         // the remembered way out (see way_out): gone when anything was taken away, or something now stands in it
+        self.mi.world_edits += 1;
+        if tb.air[state as usize] && self.scaffold.contains(i as i32) { self.mi.last_temp_gone = self.ticks; }   // (PICKUP: its drop is about to land)
         if self.exit_valid && (tb.air[state as usize] || self.exit_cells.contains(&(i as i32))) { self.exit_valid = false; }
         if tb.air[state as usize] {
-            if self.scaffold.remove(i as i32) { self.sd_gone(i as i32); self.hd_gone(i as i32); let c = self.col(x, z); self.scaffold_in_column[c] -= 1; self.g.set_nav_flag(i, super::grid::N_SCAF, false); if self.events.is_some() { let l = format!("{} S- {}\n", self.ticks, self.rel(x, y, z)); self.ev_write(&l); } }
+            if self.scaffold.remove(i as i32) { self.mi.scaffold_removed += 1; self.sd_gone(i as i32); self.hd_gone(i as i32); let c = self.col(x, z); self.scaffold_in_column[c] -= 1; self.g.set_nav_flag(i, super::grid::N_SCAF, false); if self.events.is_some() { let l = format!("{} S- {}\n", self.ticks, self.rel(x, y, z)); self.ev_write(&l); } }
         } else if self.appeared.len() < 100000 { self.appeared.push(i as i32); }
         if self.g.tgt[i] != 0 && self.col_next_set && self.g.in_box(x, y, z) && self.col_next[self.col(x, z)] > y && self.changed_again.len() < 100000 { self.changed_again.push(i as i32); }
     }

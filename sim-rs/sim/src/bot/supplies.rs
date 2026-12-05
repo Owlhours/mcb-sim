@@ -7,6 +7,18 @@ use crate::tables::*;
 /// Insertion-ordered item -> count map (LinkedHashMap<Item, Integer>).
 #[derive(Default)]
 struct Need(Vec<(u16, i32)>);
+impl Bot {
+    /// Supplies.tempSlotsWanted: inventory slots the temporary blocks still to be taken on this trip need
+    fn temp_slots_wanted(&self, need: &Need) -> i32 {
+        let mut n = 0;
+        for &(it, want) in need.0.iter() {
+            if !(it == self.scaffold_item || it == self.tower_item) || self.in_depot(it) == 0 { continue; }
+            let m = want - self.count(it);
+            if m > 0 { n += (m.min(self.in_depot(it)) + 63) / 64; }
+        }
+        n
+    }
+}
 impl Need {
     fn get(&self, it: u16) -> Option<i32> { self.0.iter().find(|e| e.0 == it).map(|e| e.1) }
     fn get_or0(&self, it: u16) -> i32 { self.get(it).unwrap_or(0) }
@@ -199,10 +211,13 @@ impl Bot {
         let listed: Vec<u16> = if swap { todo.iter().map(|&j| self.stock[j].item).collect() } else { Vec::new() };
         let mut tidied = false;
         let mut k = 0usize;
+        let (mut rounds_k, mut last_k) = (0i32, usize::MAX);
         while k < todo.len() {
             let first = self.stock[todo[k]].clone();
             if first.count <= 0 { k += 1; continue; }
             if swap && first.item != listed[k] { k += 1; continue; }
+            // RESTOCK_GUARD (m0, bridging): after 20 rounds at the same stack the bot goes on with what it has
+            if k == last_k { rounds_k += 1; if rounds_k > 20 && crate::sw::sw().restock_guard { k += 1; continue; } } else { last_k = k; rounds_k = 0; }
             let (ax, ay, az) = (first.chest_x, self.g.oy, first.chest_z + 1);
             if !(self.cx() == ax && self.cy() == ay && self.cz() == az) {
                 let mut ok = false;
@@ -264,6 +279,14 @@ impl Bot {
                     self.stock[sj].count = 0;
                     continue;
                 }
+                // (q3c, finite supply only) build material does not take the slots still wanted for temporary blocks, nor
+                // (PICK_ROOM) the last free slots
+                if crate::sw::sw().stage >= 2 {
+                    let loose_or_tower = s.item == self.scaffold_item || s.item == self.tower_item;
+                    if self.finite_supply() && s.item != self.must_fetch && !loose_or_tower && self.free_slots() <= self.temp_slots_wanted(&need) { if j == k { self.stock[sj].count = -self.stock[sj].count - 1; } continue; }
+                    let pr = crate::sw::sw().pick_room;
+                    if pr > 0 && self.pickup_mode() && s.item != self.must_fetch && !loose_or_tower && self.free_slots() <= pr { if j == k { self.stock[sj].count = -self.stock[sj].count - 1; } continue; }
+                }
                 let before = self.count(s.item);
                 if self.free_slots() == 0 && need.index_of(s.item) < 8 {
                     let mut victim: i32 = -1;
@@ -281,6 +304,8 @@ impl Bot {
                         if menu_slot < self.c.menu_slots() { self.c.click_slot(menu_slot as i32, 0, CLICK_QUICK_MOVE); self.tick(); deposited = true; }
                     }
                 }
+                // (SWAP_IN, finite supply, inventory full: a swap through the cursor - not modelled)
+                if crate::sw::sw().stage >= 2 && self.finite_supply() && self.free_slots() == 0 && (s.item == self.scaffold_item || s.item == self.tower_item) { self.c.w.unmodelled += 1; }
                 self.c.click_slot(s.slot as i32, 0, CLICK_QUICK_MOVE);
                 self.tick();
                 self.stock[sj].count = self.c.menu_slot(s.slot).count as i32;

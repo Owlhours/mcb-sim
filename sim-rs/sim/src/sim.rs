@@ -48,6 +48,8 @@ pub struct Sim {
     inventory_screen: bool,
     pub menu: Option<Menu>,
     pub hit: Option<Hit>,
+    /// (q3c BotClient.forceHit: cheat ladder, then ANYFACE) the next tick's crosshair rests on this hit instead
+    pub forced: Option<Hit>,
     pub ticks: u64,
     /// block changes the server told the client about: (x, y, z, state)
     pub changes: Vec<(i32, i32, i32, S)>,
@@ -91,7 +93,7 @@ impl Sim {
         let mut s = Sim {
             w, pl: Player::new(x, y, z), yaw: 0.0, pitch: 0.0, keys: Input::default(), use_held: false, attack_held: false, use_click: false, attack_click: false,
             want_slot: -1, screen_clicks: VecDeque::new(), want_close: false, want_open_inv: false, right_click_delay: 0, miss_time: 0, is_destroying: false,
-            destroy_pos: p(-1, -1, -1), destroying_item: Stack::default(), destroy_progress: 0.0, destroy_delay: 0, inventory_screen: false, menu: None, hit: None,
+            destroy_pos: p(-1, -1, -1), destroying_item: Stack::default(), destroy_progress: 0.0, destroy_delay: 0, inventory_screen: false, menu: None, hit: None, forced: None,
             ticks: 0, changes: Vec::new(), gm_ticks: 0, gm_destroying: false, gm_destroy_pos: p(0, 0, 0), gm_destroy_start: 0, gm_delayed: false,
             gm_delayed_pos: p(0, 0, 0), gm_delayed_start: 0, items_lost: 0, env: EnvState::new(true),
         };
@@ -130,6 +132,8 @@ impl Sim {
     pub fn jump(&mut self, j: bool) { self.keys.jump = j; }
     pub fn select_slot(&mut self, slot: usize) { self.want_slot = slot as i32; }
     pub fn click_use(&mut self) { self.use_click = true; }
+    /// BotClient.forceHit: the next use or attack lands on this hit (ANYFACE)
+    pub fn force_hit(&mut self, h: Hit) { self.forced = Some(h); }
     pub fn click_attack(&mut self) { self.attack_click = true; }
     pub fn hold_attack(&mut self, h: bool) { self.attack_held = h; }
     pub fn hold_use(&mut self, h: bool) { self.use_held = h; }
@@ -172,6 +176,7 @@ impl Sim {
         self.refresh_entities();
         if !self.screen_open() {
             self.hit = self.pick(self.pl.yaw, self.pl.pitch);
+            if let Some(f) = self.forced.take() { self.hit = Some(f); }
             self.handle_keybinds();
             if self.miss_time > 0 { self.miss_time -= 1; }
         } else {

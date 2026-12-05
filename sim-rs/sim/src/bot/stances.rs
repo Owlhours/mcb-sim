@@ -107,6 +107,7 @@ impl Bot {
                 let (ex, mut ey, ez) = (nx as f64 + 0.5, ny as f64 + h as f64 / 16.0 + 1.62, nz as f64 + 0.5);
                 // (candidate `nostand2`) in the middle of a hopper the bot stands in the bowl: the eye is that much lower
                 if super::grid::bowl_floor() && crate::ckpt::armed(self.ticks) && tb.kind(self.g.get(nx, ny - 1, nz)) == crate::kinds::Kind::HopperBlock { ey -= super::grid::BOWL; }
+                if !self.stance_dir_ok(x, z, ex, ez) { continue; }   // (GATE_FACE)
                 let mut ok = self.sees(x, y, z, sp, breaking, ex, ey, ez);
                 if !ok && !breaking && touches_interactive && !self.g.is_tower(nx, ny - 1, nz) { ok = self.sees_sneaking(x, y, z, sp.unwrap(), ex, ey - 0.35, ez, 0x3f); }
                 if self.watch.is_some() && self.watching(x, y, z) && std::env::var_os("MCSIM_WATCH_STAND").is_some() { self.wlog(&format!("stand {} h={h}: sees={ok}", self.rel(nx, ny, nz))); }
@@ -222,7 +223,7 @@ impl Bot {
                     for yy in base + 1..=tp { self.g.put_at(qx, yy, qz, if tw || (cap && yy < tp) { self.tower_state } else { self.scaffold_state }); }
                     let mut lean = -1;
                     let (mut ex, mut ey, mut ez) = (qx as f64 + 0.5, tp as f64 + 1.0 + 1.62, qz as f64 + 0.5);
-                    let mut ok = self.sees(x, y, z, sp, breaking, ex, ey, ez);
+                    let mut ok = self.stance_dir_ok(x, z, ex, ez) && self.sees(x, y, z, sp, breaking, ex, ey, ez);
                     if !ok && !tw && !breaking && touches_interactive { ok = self.sees_sneaking(x, y, z, sp.unwrap(), ex, ey - 0.35, ez, 0x3f); }
                     if !ok && !tw && !breaking && adjacent && tp == y {
                         let d: usize = if o[0] == 1 { 0 } else if o[0] == -1 { 1 } else if o[1] == 1 { 2 } else { 3 };
@@ -266,7 +267,7 @@ impl Bot {
             let gi = self.g.idx(qx, top, qz);
             self.g.put(gi, self.scaffold_state);
             let (ex, ey, ez) = (qx as f64 + 0.5, top as f64 + 1.0 + 1.62, qz as f64 + 0.5);
-            let ok = self.sees(x, y, z, sp, breaking, ex, ey, ez);
+            let ok = self.stance_dir_ok(x, z, ex, ez) && self.sees(x, y, z, sp, breaking, ex, ey, ez);
             self.g.put(gi, 0);
             if !ok { continue; }
             self.nav.extra_effort = if few { 0 } else { 6000 };

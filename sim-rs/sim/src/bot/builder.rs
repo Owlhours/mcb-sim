@@ -586,7 +586,11 @@ impl Bot {
     /// break through, and the mending of what they broke.
     pub fn end_game(&mut self) {
         let rv = crate::rev::rev();
+        let sw = crate::sw::sw();
         self.hd_snap("pre");
+        // (q3c EG_CAP) the best (cells to do + pieces standing) at the end of any stage of this end game
+        self.mi.eg_best = i64::MAX;
+        let m0 = if sw.stage >= 2 { self.eg_mark() } else { [0; 3] };
         self.cleanup();
         self.webs_too = true;
         self.deferred_pass(false);
@@ -599,8 +603,11 @@ impl Bot {
         self.undo_rope();
         self.reconcile();
         self.cleanup();
+        if sw.stage >= 2 { self.eg_stage_end(m0); }
+        self.mi.eg_in_rounds = true;
         let mut round = 0;
         while round < 3 && (!self.scaffold.is_empty() || self.any_deferred()) && !self.time_short() {
+            let mr = if sw.stage >= 2 { self.eg_mark() } else { [0; 3] };
             self.force_mine = true;
             self.accept_traps = true;
             self.unreachable.clear();
@@ -615,7 +622,16 @@ impl Bot {
             self.reconcile();
             self.cleanup();
             round += 1;
+            if sw.stage >= 2 {
+                let need_r = self.eg_need();
+                let best_r = self.eg_stage_end(mr);
+                // (leftovers, from sl on: not after a round that broke cells out and left no more pieces standing - the next
+                // round mends them; MCB_EG_CAP=best: as first written)
+                let broke_out = sw.stage >= 3 && need_r > mr[1] && self.scaffold.len() as i64 <= mr[2];
+                if sw.eg_cap && !best_r && (sw.eg_cap_best || !broke_out) { break; }
+            }
         }
+        self.mi.eg_in_rounds = false;
         if !self.scaffold.is_empty() {
             self.force_mine = true;
             self.unreachable.clear();
@@ -697,13 +713,57 @@ impl Bot {
     /// more than 60 % of the ticks allowed (MCSIM_ROPEPACE, in percent)? Asked once 2 % of the cells (300 at least)
     /// stand; a build found behind stays so.
     pub fn behind_pace(&mut self) -> bool {
+        let sw = crate::sw::sw();
+        // ROPE_LITTER (q-improve): while the rope is taken in, not behind once too many loose blocks already stand
+        if self.mi.undoing_rope && self.rope_litter_high() { return false; }
         if self.behind { return true; }
         if self.cells_total < 0 { self.cells_total = self.g.tgt.iter().filter(|&&t| t != 0).count() as i64; }
+        // DEPOT_PACE (q-improve): a depot build of DEPOT_PACE_MIN target cells or more counts as behind from the start
+        if sw.depot_pace && self.cells_total >= sw.depot_pace_min { self.behind = true; return true; }
         if self.cells_placed < 300.max(self.cells_total / 50) { return false; }
         static PCT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
         let pct = *PCT.get_or_init(|| std::env::var("MCSIM_ROPEPACE").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
         self.behind = self.ticks as f64 * self.cells_total as f64 / self.cells_placed as f64 > self.max_ticks as f64 * pct as f64 / 100.0;
         self.behind
+    }
+
+    /// Builder.ropeLitterHigh (ROPE_LITTER, depot builds): more than n of the bot's loose blocks (not columns, not the
+    /// rope itself) stand.
+    fn rope_litter_high(&mut self) -> bool {
+        let n0 = crate::sw::sw().rope_litter;
+        if n0 < 0 || self.cleaning || self.main_done { return false; }
+        let tb = t();
+        let mut n = -(self.rope.len() as i64);
+        for i in self.scaffold.keys() { if !tb.scaffolding[self.g.cur[i as usize] as usize] { n += 1; } }
+        if n <= n0 as i64 { return false; }
+        self.mi.litter_refused += 1;
+        true
+    }
+
+    /// Builder.laterAttach (ATTACHFIRST): a cell of the build still to come below or beside (x,y,z)
+    fn later_attach(&self, x: i32, y: i32, z: i32) -> bool {
+        for d in 0..6 {
+            if DY[d] > 0 { continue; }
+            let (nx, ny, nz) = (x + DX[d], y + DY[d], z + DZ[d]);
+            if !self.g.in_box(nx, ny, nz) { continue; }
+            let n = self.g.idx(nx, ny, nz);
+            if self.g.tgt[n] != 0 && self.needs(n) && !self.deferred.contains(n as i32) && !t().no_collision[self.g.tgt[n] as usize] { return true; }
+        }
+        false
+    }
+
+    /// Builder.egMark: ticks, target cells still to do, pieces standing
+    pub fn eg_mark(&mut self) -> [i64; 3] { [self.ticks, self.eg_need(), self.scaffold.len() as i64] }
+    /// Builder.egNeed: target cells still to do (by the bot's picture)
+    pub fn eg_need(&self) -> i64 { (0..self.g.tgt.len()).filter(|&i| self.g.tgt[i] != 0 && self.needs(i)).count() as i64 }
+    /// Builder.egStageEnd (the part that decides): did the stage since m leave fewer cells to do or fewer pieces
+    /// standing, and (all but "pre") a new best of the two together?
+    pub fn eg_stage_end(&mut self, m: [i64; 3]) -> bool {
+        let need = self.eg_need();
+        let sc = self.scaffold.len() as i64;
+        let mut useful = need < m[1] || sc < m[2];
+        if need + sc >= self.mi.eg_best { useful = false; } else { self.mi.eg_best = need + sc; }
+        useful
     }
 
     /// True when the ticks left are about what taking down the standing scaffolding will need.
@@ -777,8 +837,9 @@ impl Bot {
                     if kh != usize::MAX { kh } else { k }
                 }
             } else if sorted_pos == pos {
-                // (cells visited from elsewhere since the list was made are passed over)
-                while done[sorted[sorted_at].1 as usize] { sorted_at += 1; }
+                // (cells visited from elsewhere since the list was made are passed over; EG_SWEEP may have done them all)
+                while sorted_at < sorted.len() && done[sorted[sorted_at].1 as usize] { sorted_at += 1; }
+                if sorted_at >= sorted.len() { break; }
                 sorted_at += 1;
                 sorted[sorted_at - 1].1 as usize
             } else {
@@ -787,6 +848,7 @@ impl Bot {
                 for j in 0..n { if !done[j] { let d = dist(j); if d < best { best = d; k = j; } } }
                 k
             };
+            if k == usize::MAX { break; }   // (`if (k < 0) break;`)
             done[k] = true;
             let cell = cells[k];
             if self.time_short() { if let Some(c) = self.causes.as_mut() { c.time_cut = true; } break; }
@@ -801,18 +863,78 @@ impl Bot {
             if self.verbose { let cu = cell as usize; self.log(&format!("deferred cell {} {} (now {})", self.rel(self.g.x_of(cu), self.g.y_of(cu), self.g.z_of(cu)), t().name(self.g.tgt[cu]), t().name(self.g.cur[cu]))); }
             // (revision "samefail") in the repair pass (the build fails by the bot's own picture): a cell that failed under these rules with these surroundings
             // is not tried again until something within two cells of it has changed (scaffolding not counted)
-            let sf = crate::rev::rev().same_fail && crate::ckpt::armed(self.ticks) && self.main_done && (self.in_repair || std::env::var_os("MCSIM_SF_ALL").is_some());
+            // (q3c EG_SF2: from the end of the main programme on, not only in the repair pass)
+            let sw = crate::sw::sw();
+            let sf = crate::rev::rev().same_fail && crate::ckpt::armed(self.ticks) && self.main_done && (self.in_repair || std::env::var_os("MCSIM_SF_ALL").is_some() || sw.eg_sf2);
             let mut sig = 0u64;
             if sf {
                 sig = self.fail_sig(cell as usize, traps);
                 if self.failed_as.get(&cell) == Some(&sig) { self.same_fails += 1; continue; }
+                // (EG_SF2) found with no face to click from anywhere: under any rules, until something nearby changes
+                if sw.eg_sf2 && !self.helper_chain_now {
+                    if let Some(&nf) = self.mi.no_face_as.get(&cell) { if nf == self.fail_sig0(cell as usize, sw.eg_sf2_r) { self.mi.sf2_skips += 1; continue; } }
+                }
             }
             let r = self.do_cell(cell as usize);
+            if self.verbose && std::env::var_os("MCSIM_DRES").is_some() { self.log(&format!("DRES {} {}", r, self.defer_why)); }
             if sf { if r == PLACED { self.failed_as.remove(&cell); } else { let s2 = self.fail_sig(cell as usize, traps); let _ = sig; self.failed_as.insert(cell, s2); } }
+            if sf && sw.eg_sf2 {
+                if r == DEFER && self.defer_why == "no face to click from anywhere" && !self.helper_chain_now { let s0 = self.fail_sig0(cell as usize, sw.eg_sf2_r); self.mi.no_face_as.insert(cell, s0); } else { self.mi.no_face_as.remove(&cell); }
+            }
+            // (EG_SWEEP) from where the bot is now: the other put-off cells it can place without a step
+            if sw.eg_sweep && self.main_done { self.eg_sweep(&cells, &mut done, traps); }
             if self.watch.is_some() { let cu = cell as usize; if self.watching(self.g.x_of(cu), self.g.y_of(cu), self.g.z_of(cu)) { self.wlog(&format!("deferred pass: doCell gave {r} (0 placed, 1 defer, 2 skip) why={} dbg stand/click/nav/pillar/pillarClick={}/{}/{}/{}/{}", self.defer_why, self.dbg_stand, self.dbg_click, self.dbg_nav, self.dbg_pillar, self.dbg_pillar_click)); } }
             if r != DEFER { self.deferred.remove(cell); }
         }
         self.accept_traps = false;
+    }
+
+    /// Builder.failSig0 (EG_SF2): the surroundings within r (scaffolding not counted) and whether the item is carried
+    fn fail_sig0(&self, i: usize, r: i32) -> u64 {
+        let mut h: u64 = 17;
+        let (x, y, z) = (self.g.x_of(i), self.g.y_of(i), self.g.z_of(i));
+        for dy in -r..=r { for dz in -r..=r { for dx in -r..=r {
+            let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+            let v: u64 = if !self.g.inside(nx, ny, nz) { 0 } else { let n = self.g.idx(nx, ny, nz); if self.scaffold.contains(n as i32) { 0 } else { self.g.cur[n] as u64 } };
+            h = h.wrapping_mul(1000003).wrapping_add(v);
+        } } }
+        h.wrapping_mul(31).wrapping_add(if self.count(t().item[self.g.tgt[i] as usize]) > 0 { 1 } else { 0 })
+    }
+
+    /// Builder.egSweep (q3c EG_SWEEP): after a put-off cell's try, the other put-off cells within reach of where the bot
+    /// stands go in from here, with nothing new put up (plain blocks only).
+    fn eg_sweep(&mut self, cells: &[i32], done: &mut [bool], _traps: bool) {
+        if !self.c.on_ground() { return; }
+        let tb = t();
+        let mut again = true;
+        let mut round = 0;
+        while again && round < 8 {
+            round += 1;
+            again = false;
+            let (bx, by, bz) = (self.cx(), self.cy(), self.cz());
+            for j in 0..cells.len() {
+                if done[j] { continue; }
+                let i = cells[j] as usize;
+                let (x, y, z) = (self.g.x_of(i), self.g.y_of(i), self.g.z_of(i));
+                if (x - bx).abs() > 4 || (z - bz).abs() > 4 || y > by + 5 || y < by - 4 { continue; }
+                if !self.needs(i) || self.g.cur[i] != 0 || self.body_in(x, y, z) { continue; }
+                if self.mi.climb_sweeping && self.mi.sweep_avoid.contains(&(i as i32)) { continue; }
+                if !self.late_too && self.is_late(i) { continue; }
+                if !self.webs_too && crate::rev::rev().web_late && crate::is_blk!(self.g.tgt[i], "cobweb") { continue; }
+                if self.mend_only && !self.broken_out.contains(&(i as i32)) { continue; }
+                if self.waits_for_door(i) { continue; }
+                let tg = self.g.tgt[i];
+                let sp = self.spec(tg);
+                if !sp.placeable || sp.multi || sp.content != 0 || tb.gravity[tg as usize] || tb.scaffolding[tg as usize] || kind_of(tg) == Kind::TntBlock { continue; }
+                if self.count(sp.item) == 0 { continue; }
+                if self.no_roofing && self.g.inside(x, y - 1, z) && self.scaffold.contains(self.g.idx(x, y - 1, z) as i32) { continue; }
+                if self.place_from_here(x, y, z, tg, &sp) {
+                    self.cells_placed += 1; self.mi.eg_swept += 1;
+                    done[j] = true; self.deferred.remove(i as i32); self.failed_as.remove(&(i as i32)); self.mi.no_face_as.remove(&(i as i32));
+                    again = true;
+                }
+            }
+        }
     }
 
     fn fail_sig(&self, i: usize, traps: bool) -> u64 {
@@ -910,6 +1032,9 @@ impl Bot {
                         let mut attached = false;
                         for d in 0..6 { if attached { break; } attached = self.g.get(x + DX[d], y + DY[d], z + DZ[d]) != 0; }
                         if !attached { cost += (60 + 2 * 0.max(y - by)) as f64; }
+                        // ATTACHFIRST (m0, bridging): a cell with nothing to attach to but a cell of the build still to come
+                        // beside or below it waits for that one
+                        if !attached { let sw = crate::sw::sw(); if sw.attach_first && self.later_attach(x, y, z) { let ab = self.air_below(x, y, z); cost += if sw.attach_per > 0 { (sw.attach_per * ab) as f64 } else if ab >= sw.attach_minh { sw.attach_pen as f64 } else { 0.0 }; } }
                         if cost < any_cost { any_cost = cost; }
                         if !self.carried.contains(&tb.item[self.g.tgt[i] as usize]) { cost += 400.0; }
                         if cost < best_cost { best_cost = cost; best = i as i32; }
@@ -1085,6 +1210,8 @@ impl Bot {
         if self.pl_holds(i) { self.defer_why = PL_WHY; return DEFER; }
         self.check_scaffold();
         let (x, y, z) = (self.g.x_of(i), self.g.y_of(i), self.g.z_of(i));
+        // (q-improve/q3c: drops are picked up only where the supply is finite)
+        if crate::sw::sw().stage >= 1 { self.reclaim_loose(); self.collect_drops(0, false); }
         let tg = self.g.tgt[i];
         let sp = self.spec(tg);
         if !sp.placeable { self.skip(i, &format!("cannot be placed by hand: {}", tb.binfo(tg).name)); return SKIP; }
@@ -1111,11 +1238,14 @@ impl Bot {
                 while attempt < 4 && !self.matches(self.g.get(x, y, z), tg) {
                     attempt += 1;
                     if !self.c.on_ground() { self.settle(); }
-                    if !self.aim_at_block(x, y, z) {
+                    if !self.aim_gate(x, y, z, tg) {
+                        // (GATE_FACE: the stance is planned with the gate's look directions)
+                        self.mi.aim_dirs = super::mi::gate_dirs(self.g.get(x, y, z), tg);
                         let st = self.plan_stance(x, y, z, None, true);
+                        self.mi.aim_dirs = 0xF;
                         let Some(st) = st else { break };
                         if !self.go_to(&st) { break; }
-                        if !self.aim_at_block(x, y, z) { self.bad_stand.insert(self.g.idx_raw(st.x, st.y, st.z)); continue; }
+                        if !self.aim_gate(x, y, z, tg) { self.bad_stand.insert(self.g.idx_raw(st.x, st.y, st.z)); continue; }
                     }
                     self.adjust(x, y, z, tg);
                 }
@@ -1129,7 +1259,10 @@ impl Bot {
             self.power_wait.insert(i as i32);
             self.defer_why = POWER_WHY; return DEFER;
         }
-        if self.count(sp.item) == 0 || (self.count(self.scaffold_item) < 12 && !self.stranded) {
+        let loose_now = self.count(self.scaffold_item);
+        let qi = crate::sw::sw().stage >= 1;
+        if qi && loose_now < 12 && !self.stranded { let _ = self.loose_in_stock(); }   // (askLow: no one to ask; looseInStock may latch PICKUP)
+        if self.count(sp.item) == 0 || (loose_now < 12 && !self.stranded && (!qi || self.loose_in_stock())) {
             if self.stranded && self.count(sp.item) == 0 && self.ticks - self.stranded_tick < 1200 { self.defer_why = "stranded"; return DEFER; }
             // (candidate "trips", rule a) the chests are known to hold none of it and the bot has none: no trip for it
             if (crate::cand::on("trips") || crate::cand::on("trips_a")) && crate::ckpt::armed(self.ticks) && self.count(sp.item) == 0 && self.in_depot(sp.item) == 0
@@ -1142,6 +1275,7 @@ impl Bot {
             self.restock(y);
             self.must_fetch = 0;
             self.must_fetch_extra = 0;
+            if qi && self.count(sp.item) == 0 && !self.stranded { self.mi.last_collect = self.mi.last_collect.min(self.ticks - 100); self.collect_drops(sp.item, false); }
             if self.count(sp.item) == 0 {
                 self.skip(i, if self.stranded { "stranded without material" } else { "out of stock" }); return SKIP;
             }
@@ -1168,8 +1302,15 @@ impl Bot {
             // fluid or replaceable - `FallingBlock.isFree` - so a walk-through block such as string or a rail holds it too)
             if below == 0 || (tb.walk_through[below] && !(crate::cand::on("gravfree") && crate::ckpt::armed(self.ticks))) || tb.replaceable[below] || (self.g.inside(x, y - 1, z) && self.scaffold.contains(self.g.idx(x, y - 1, z) as i32)) { self.defer_why = "gravity block without support"; return DEFER; }
         }
+        // GATE_PLACE (q3c): an open fence gate goes in already facing the target's way
+        let gate_cell = crate::sw::sw().gate_place && super::mi::fence_gate(tg) && !tb.closed_gate[tg as usize] && super::mi::gate_dir(tg) >= 0 && !self.mi.gate_loose.contains(&(i as i32));
         let mut r = self.attempt(x, y, z, tg, &sp, true);
         if r == DEFER && self.defer_why == "no face to click from anywhere" { self.hang_seen.insert(i as i32); }
+        if gate_cell && r == DEFER {
+            // (from beside a gate against a wall only a spot off the middle of a block will do)
+            if self.place_close(x, y, z, tg, &sp) { self.from_close += 1; self.mi.gate_close += 1; r = PLACED; }
+            else if !self.main_done { self.defer_why = "gate: no click that gives its facing yet"; return DEFER; }
+        }
         // (the last resorts below wait until everything else stands: see place_helper)
         let no_face = crate::rev::rev().a1 && self.main_done && r == DEFER && self.defer_why == "no face to click from anywhere";
         if r == DEFER {
@@ -1206,6 +1347,13 @@ impl Bot {
         if r == DEFER && no_face && self.place_from_inside(x, y, z, tg, &sp) { self.from_inside += 1; r = PLACED; }
         // ... or from right beside it, off the middle of the block and sneaking (things that want a steep view)
         if r == DEFER && no_face && self.place_close(x, y, z, tg, &sp) { self.from_close += 1; r = PLACED; }
+        if gate_cell && r == PLACED { self.mi.gate_strict_placed += 1; }
+        if gate_cell && r != PLACED && self.main_done {
+            // nowhere to give it its facing from: either way round, as before
+            self.mi.gate_loose.insert(i as i32);
+            self.mi.gate_loose_fallback += 1;
+            r = self.attempt(x, y, z, tg, &sp, true);
+        }
         r
     }
 
@@ -1274,7 +1422,11 @@ impl Bot {
                 self.defer_why = if self.seal_refused { "would shut the bot in" } else if self.dbg_click + self.dbg_pillar_click == 0 { "no face to click from anywhere" } else if self.dbg_cut > 0 { "no way to a spot (a search was cut short)" } else if self.dbg_unsafe > 0 && self.dbg_dry == 0 { "no way to a spot (unsafe)" } else { "no way to a spot (all searches ran dry)" };
                 return DEFER;
             };
-            if !self.go_to(&st) { self.replans += 1; self.bad_stand.insert(self.g.idx_raw(st.x, st.y, st.z)); self.defer_why = "could not get to the spot"; continue; }
+            let gone = !self.go_to(&st);
+            // (m0 CLIMB_SWEEP, finite supply only: placed on the way up)
+            let sw = crate::sw::sw();
+            if sw.climb_sweep && (self.finite_supply() || sw.climb_sweep_depot) && self.matches(self.g.get(x, y, z), tg) { self.bad_stand.clear(); self.end_lean(); return PLACED; }
+            if gone { self.replans += 1; self.bad_stand.insert(self.g.idx_raw(st.x, st.y, st.z)); self.defer_why = "could not get to the spot"; continue; }
             if self.body_in(x, y, z) { if self.self_place(x, y, z, tg, sp) { self.bad_stand.clear(); return PLACED; } }
             else if self.place_from_here(x, y, z, tg, sp) { self.bad_stand.clear(); self.end_lean(); return PLACED; }
             self.end_lean();

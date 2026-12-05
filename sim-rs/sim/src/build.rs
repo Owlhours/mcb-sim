@@ -339,6 +339,13 @@ pub fn thread_cpu_ms() -> f64 {
 pub fn run(schem: &Schem, tick_limit: i64, verbose: bool, oracle: Oracle, events: Option<&str>) -> (Outcome, Oracle) { run_until(schem, tick_limit, 0, verbose, oracle, events) }
 
 /// `stop_at`: if not 0, the tick at which the Java run was cut off by its wall-clock limit (status "wall limit").
+/// BuildRun.siteXZ (q3c, experiment-sites): the build-site corner, MCB_SITE=X,Z; default 64,64. The bot's view angles are
+/// rounded from absolute coordinates, so each site is a different (deterministic) course.
+pub fn site_xz() -> (i32, i32) {
+    if crate::rev::rev().stage >= 2 { if let Ok(v) = std::env::var("MCB_SITE") { let p: Vec<i32> = v.trim().split(',').map(|x| x.trim().parse().expect("MCB_SITE=X,Z")).collect(); if p.len() == 2 { return (p[0], p[1]); } } }
+    (64, 64)
+}
+
 pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, oracle: Oracle, events: Option<&str>) -> (Outcome, Oracle) {
     let t0 = std::time::Instant::now();
     let c0 = thread_cpu_ms();
@@ -347,7 +354,7 @@ pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, or
     let target = Target::new(schem);
     out.target_blocks = target.blocks;
     out.dims = format!("{}x{}x{}", schem.sx, schem.sy, schem.sz);
-    let (ox, oz) = (64, 64);
+    let (ox, oz) = site_xz();
     let oy = GROUND_TOP + 1;
     if oy + target.sy + 4 > MAX_Y {
         out.status = "too tall for the world".into();

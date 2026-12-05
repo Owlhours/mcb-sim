@@ -9,6 +9,8 @@ pub mod cover;
 pub mod dry;
 pub mod facediag;
 pub mod grid;
+pub mod gap;
+pub mod mi;
 pub mod moves;
 pub mod nav;
 pub mod placing;

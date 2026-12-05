@@ -416,6 +416,7 @@ impl Bot {
     pub fn find_click(&mut self, x: i32, y: i32, z: i32, want: u16, table: Option<&[u16]>, ex: f64, ey: f64, ez: f64, sneak: bool, face_mask: i32) -> bool {
         let tb = t();
         let want_canon = tb.loose[want as usize];
+        let (anyface, anynear) = (crate::sw::sw().anyface, crate::sw::sw().anynear);
         // (candidate `rodflip`: an end rod clicked on the tip of an end rod that points the same way turns round - so
         // a rod whose back touches the back of another (a pair facing apart) is placed against the tip of a third
         // that points away from it. The table of clicks is made against stone and knows no such thing; the click
@@ -439,17 +440,23 @@ impl Bot {
                 let (plane, u0, u1, v0, v1): (f64, f64, f64, f64, f64);
                 // (int + float is float arithmetic in the original)
                 match face {
-                    0 => { plane = (ny as f32 + boxes[bb + 1]) as f64; if ey >= plane - 0.02 { continue; } u0 = boxes[bb] as f64; u1 = boxes[bb + 3] as f64; v0 = boxes[bb + 2] as f64; v1 = boxes[bb + 5] as f64; }
-                    1 => { plane = (ny as f32 + boxes[bb + 4]) as f64; if ey <= plane + 0.02 { continue; } u0 = boxes[bb] as f64; u1 = boxes[bb + 3] as f64; v0 = boxes[bb + 2] as f64; v1 = boxes[bb + 5] as f64; }
-                    2 => { plane = (nz as f32 + boxes[bb + 2]) as f64; if ez >= plane - 0.02 { continue; } u0 = boxes[bb] as f64; u1 = boxes[bb + 3] as f64; v0 = boxes[bb + 1] as f64; v1 = boxes[bb + 4] as f64; }
-                    3 => { plane = (nz as f32 + boxes[bb + 5]) as f64; if ez <= plane + 0.02 { continue; } u0 = boxes[bb] as f64; u1 = boxes[bb + 3] as f64; v0 = boxes[bb + 1] as f64; v1 = boxes[bb + 4] as f64; }
-                    4 => { plane = (nx as f32 + boxes[bb]) as f64; if ex >= plane - 0.02 { continue; } u0 = boxes[bb + 2] as f64; u1 = boxes[bb + 5] as f64; v0 = boxes[bb + 1] as f64; v1 = boxes[bb + 4] as f64; }
-                    _ => { plane = (nx as f32 + boxes[bb + 3]) as f64; if ex <= plane + 0.02 { continue; } u0 = boxes[bb + 2] as f64; u1 = boxes[bb + 5] as f64; v0 = boxes[bb + 1] as f64; v1 = boxes[bb + 4] as f64; }
+                    0 => { plane = (ny as f32 + boxes[bb + 1]) as f64; if !anyface && ey >= plane - 0.02 { continue; } u0 = boxes[bb] as f64; u1 = boxes[bb + 3] as f64; v0 = boxes[bb + 2] as f64; v1 = boxes[bb + 5] as f64; }
+                    1 => { plane = (ny as f32 + boxes[bb + 4]) as f64; if !anyface && ey <= plane + 0.02 { continue; } u0 = boxes[bb] as f64; u1 = boxes[bb + 3] as f64; v0 = boxes[bb + 2] as f64; v1 = boxes[bb + 5] as f64; }
+                    2 => { plane = (nz as f32 + boxes[bb + 2]) as f64; if !anyface && ez >= plane - 0.02 { continue; } u0 = boxes[bb] as f64; u1 = boxes[bb + 3] as f64; v0 = boxes[bb + 1] as f64; v1 = boxes[bb + 4] as f64; }
+                    3 => { plane = (nz as f32 + boxes[bb + 5]) as f64; if !anyface && ez <= plane + 0.02 { continue; } u0 = boxes[bb] as f64; u1 = boxes[bb + 3] as f64; v0 = boxes[bb + 1] as f64; v1 = boxes[bb + 4] as f64; }
+                    4 => { plane = (nx as f32 + boxes[bb]) as f64; if !anyface && ex >= plane - 0.02 { continue; } u0 = boxes[bb + 2] as f64; u1 = boxes[bb + 5] as f64; v0 = boxes[bb + 1] as f64; v1 = boxes[bb + 4] as f64; }
+                    _ => { plane = (nx as f32 + boxes[bb + 3]) as f64; if !anyface && ex <= plane + 0.02 { continue; } u0 = boxes[bb + 2] as f64; u1 = boxes[bb + 5] as f64; v0 = boxes[bb + 1] as f64; v1 = boxes[bb + 4] as f64; }
                 }
                 if u1 - u0 < 0.05 || v1 - v0 < 0.05 { continue; }
-                for o in offs {
-                    let u = (u0 + 0.02).max((u1 - 0.02).min(0.5 + o[0]));
-                    let v = (v0 + 0.02).max((v1 - 0.02).min(0.5 + o[1]));
+                // (ANYNEAR: first the point of the face nearest the eye - the most reach for the click)
+                let mut oi: i32 = if anynear { -1 } else { 0 };
+                while (oi as usize) < offs.len() || oi < 0 {
+                    let (ou, ov) = if oi < 0 {
+                        (if face < 2 { ex - nx as f64 } else if face < 4 { ex - nx as f64 } else { ez - nz as f64 }, if face < 2 { ez - nz as f64 } else { ey - ny as f64 })
+                    } else { (0.5 + offs[oi as usize][0], 0.5 + offs[oi as usize][1]) };
+                    oi += 1;
+                    let u = (u0 + 0.02).max((u1 - 0.02).min(ou));
+                    let v = (v0 + 0.02).max((v1 - 0.02).min(ov));
                     let (ax, ay, az);
                     if face < 2 { ax = nx as f64 + u; az = nz as f64 + v; ay = plane; }
                     else if face < 4 { ax = nx as f64 + u; ay = ny as f64 + v; az = plane; }
@@ -463,19 +470,21 @@ impl Bot {
                     let pitch = pitch_to(dy, hd);
                     if let Some(tbl) = table {
                         let st = tbl[oracle::index(face, quad, oracle::yaw_class(yaw), oracle::pitch_class(pitch), sneak)];
-                        if (st == 0 || tb.loose[st as usize] != want_canon) && !flip { continue; }
+                        if (st == 0 || tb.loose[st as usize] != want_canon || !self.gate_ok(st, want, x, y, z)) && !flip { continue; }
                     }
                     // (`fd_no_occl`: only ever set by the MCSIM_FACELOG diagnostic, for a look through blocks)
-                    if self.fd_no_occl || (self.ray.cast(&self.g, ex, ey, ez, ax + dx * 0.01, ay + dy * 0.01, az + dz * 0.01, self.reach) && self.ray.hx == nx && self.ray.hy == ny && self.ray.hz == nz && self.ray.face == face as i32) {
+                    let seen = !anyface && (self.fd_no_occl || (self.ray.cast(&self.g, ex, ey, ez, ax + dx * 0.01, ay + dy * 0.01, az + dz * 0.01, self.reach) && self.ray.hx == nx && self.ray.hy == ny && self.ray.hz == nz && self.ray.face == face as i32));
+                    if seen || anyface {
                         if table.is_some() && !self.exact_click(x, y, z, want, nx, ny, nz, face, ax, ay, az, yaw, pitch, sneak) { continue; }
-                        self.click = Click { nx, ny, nz, face: face as i32, ax, ay, az, yaw, pitch };
+                        self.click = Click { nx, ny, nz, face: face as i32, ax, ay, az, yaw, pitch, forced: !seen };
                         return true;
                     }
                     if u1 - u0 < 0.3 && v1 - v0 < 0.3 { break; }
                 }
             }
         }
-        tb.scaffolding[want as usize] && self.find_scaffold_click(x, y, z, want, ex, ey, ez, sneak)
+        if tb.scaffolding[want as usize] && self.find_scaffold_click(x, y, z, want, ex, ey, ez, sneak) { self.click.forced = self.mi.scaf_forced; self.mi.scaf_forced = false; return true; }
+        false
     }
 
     /// Scaffolding goes by rules of its own (see the original).
@@ -506,9 +515,10 @@ impl Bot {
             if dist > self.reach - 0.05 || dist < 1e-6 { continue; }
             let yaw = if hd < 1e-6 { 0f32 } else { yaw_to(dx, dz) };
             let pitch = pitch_to(dy, hd);
-            if !self.ray.cast(&self.g, ex, ey, ez, ax + dx * 0.01, ay + dy * 0.01, az + dz * 0.01, self.reach) || self.ray.hx != bx || self.ray.hy != by || self.ray.hz != bz || self.ray.face != face as i32 { continue; }
+            if !crate::sw::sw().anyface && (!self.ray.cast(&self.g, ex, ey, ez, ax + dx * 0.01, ay + dy * 0.01, az + dz * 0.01, self.reach) || self.ray.hx != bx || self.ray.hy != by || self.ray.hz != bz || self.ray.face != face as i32) { continue; }
             if !self.exact_click(x, y, z, want, bx, by, bz, face, ax, ay, az, yaw, pitch, false) { continue; }
-            self.click = Click { nx: bx, ny: by, nz: bz, face: face as i32, ax, ay, az, yaw, pitch };
+            self.mi.scaf_forced = crate::sw::sw().anyface;
+            self.click = Click { nx: bx, ny: by, nz: bz, face: face as i32, ax, ay, az, yaw, pitch, forced: false };
             found = true;
             break;
         }
@@ -544,10 +554,14 @@ impl Bot {
                 if self.ticks >= a && self.ticks <= b { eprintln!("{}", std::backtrace::Backtrace::force_capture()); }
             }
         }
+        // ANYFACE: the attack goes at a forced hit on the face nearest the aim point
+        let fh = if crate::sw::sw().anyface { Some(forced_break_hit(x, y, z, ax, ay, az)) } else { None };
+        if let Some(h) = fh { self.mi.anyface_breaks += 1; self.look_at(ax, ay, az); self.c.force_hit(h); }
         self.c.click_attack();
         self.c.hold_attack(true);
         for tk in 0..max_ticks {
             self.look_at(ax, ay, az);
+            if let Some(h) = fh { if tk > 0 { self.c.force_hit(h); } }
             self.tick();
             if self.g.get(x, y, z) == 0 { self.c.hold_attack(false); self.broken += 1; return true; }
             let hit = self.c.hit;
@@ -599,6 +613,7 @@ impl Bot {
                     let (dx, dy, dz) = (ax - ex, ay - ey, az - ez);
                     let dist = (dx * dx + dy * dy + dz * dz).sqrt();
                     if dist > self.reach - 0.05 || dist < 1e-6 { continue; }
+                    if crate::sw::sw().anyface { self.click.nx = x; self.click.ny = y; self.click.nz = z; self.click.face = forced_break_hit(x, y, z, ax, ay, az).face as i32; self.click.ax = ax; self.click.ay = ay; self.click.az = az; return true; }
                     if self.ray.cast(&self.g, ex, ey, ez, ax, ay, az, self.reach) && self.ray.hx == x && self.ray.hy == y && self.ray.hz == z {
                         self.click.nx = x; self.click.ny = y; self.click.nz = z; self.click.face = self.ray.face; self.click.ax = ax; self.click.ay = ay; self.click.az = az;
                         return true;
@@ -607,21 +622,23 @@ impl Bot {
             }
             return false;
         }
+        let anyface = crate::sw::sw().anyface;
         for face in 0..6 {
             for o in 0..5 {
                 let (u, v) = (0.5 + FREE[o][0], 0.5 + FREE[o][1]);
                 let (ax, ay, az): (f64, f64, f64);
                 match face {
-                    0 => { ax = x as f64 + u; ay = y as f64; az = z as f64 + v; if ey >= ay { continue; } }
-                    1 => { ax = x as f64 + u; ay = y as f64 + 1.0; az = z as f64 + v; if ey <= ay { continue; } }
-                    2 => { ax = x as f64 + u; ay = y as f64 + v; az = z as f64; if ez >= az { continue; } }
-                    3 => { ax = x as f64 + u; ay = y as f64 + v; az = z as f64 + 1.0; if ez <= az { continue; } }
-                    4 => { ax = x as f64; ay = y as f64 + v; az = z as f64 + u; if ex >= ax { continue; } }
-                    _ => { ax = x as f64 + 1.0; ay = y as f64 + v; az = z as f64 + u; if ex <= ax { continue; } }
+                    0 => { ax = x as f64 + u; ay = y as f64; az = z as f64 + v; if !anyface && ey >= ay { continue; } }
+                    1 => { ax = x as f64 + u; ay = y as f64 + 1.0; az = z as f64 + v; if !anyface && ey <= ay { continue; } }
+                    2 => { ax = x as f64 + u; ay = y as f64 + v; az = z as f64; if !anyface && ez >= az { continue; } }
+                    3 => { ax = x as f64 + u; ay = y as f64 + v; az = z as f64 + 1.0; if !anyface && ez <= az { continue; } }
+                    4 => { ax = x as f64; ay = y as f64 + v; az = z as f64 + u; if !anyface && ex >= ax { continue; } }
+                    _ => { ax = x as f64 + 1.0; ay = y as f64 + v; az = z as f64 + u; if !anyface && ex <= ax { continue; } }
                 }
                 let (dx, dy, dz) = (ax - ex, ay - ey, az - ez);
                 let dist = (dx * dx + dy * dy + dz * dz).sqrt();
                 if dist > self.reach - 0.05 { continue; }
+                if anyface { self.click.nx = x; self.click.ny = y; self.click.nz = z; self.click.face = face as i32; self.click.ax = ax; self.click.ay = ay; self.click.az = az; return true; }
                 if self.ray.cast(&self.g, ex, ey, ez, ax + dx * 0.01, ay + dy * 0.01, az + dz * 0.01, self.reach) && self.ray.hx == x && self.ray.hy == y && self.ray.hz == z {
                     self.click.nx = x; self.click.ny = y; self.click.nz = z; self.click.face = self.ray.face; self.click.ax = ax; self.click.ay = ay; self.click.az = az;
                     return true;
@@ -641,3 +658,12 @@ fn rod_facing(s: u16) -> Option<u8> {
 /// Java's Math.min for doubles (NaN if either is NaN)
 #[inline]
 fn jmin(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) } }
+
+/// Body.forcedBreakHit (ANYFACE): the hit for block (x,y,z) at aim point (ax,ay,az); the face is the side of the cell the
+/// point is nearest to.
+pub fn forced_break_hit(x: i32, y: i32, z: i32, ax: f64, ay: f64, az: f64) -> crate::physics::Hit {
+    let d = [ay - y as f64, y as f64 + 1.0 - ay, az - z as f64, z as f64 + 1.0 - az, ax - x as f64, x as f64 + 1.0 - ax];
+    let mut f = 0;
+    for k in 1..6 { if d[k] < d[f] { f = k; } }
+    crate::physics::Hit { pos: crate::geom::p(x, y, z), face: f as u8, loc: [ax, ay, az], inside: false }
+}

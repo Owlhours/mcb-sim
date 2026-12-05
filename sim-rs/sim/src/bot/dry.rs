@@ -38,7 +38,8 @@ use super::state::Bot;
 /// On unless MCSIM_NO_DRYMEMO is set (from 2026-11-17; the rows are the same either way, only the computing differs).
 pub fn on() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("MCSIM_NO_DRYMEMO").is_none() || check())
+    // (off with gap jumps: a GAP move reads columns up to five away, outside a pocket's `dep`)
+    *V.get_or_init(|| (std::env::var_os("MCSIM_NO_DRYMEMO").is_none() || check()) && !super::gap::gsw().on)
 }
 /// MCSIM_DRYCHECK: the real search runs as well; panic if it does not say what the pocket said.
 pub fn check() -> bool {

@@ -19,6 +19,15 @@ pub const LADDER: u8 = 12;
 /// (candidate `walkway`) from the top of a scaffolding column: a piece of scaffolding put out sideways at the level of
 /// the column's top piece, and a step onto it
 pub const WING: u8 = 13;
+/// STILT (sl, MCB_STILT): a WING step whose start piece (the one underfoot, at the walkway's limit) first gets a loose
+/// block put under it - clicked on its bottom face, a forced hit - which makes it distance 0
+pub const STILT: u8 = 14;
+/// SLIDE (descent, MCB_SLIDE; off, not ported)
+pub const SLIDE: u8 = 15;
+/// TBRIDGE (bridging, MCB_TBRIDGE; off, not ported)
+pub const TBRIDGE: u8 = 16;
+/// GAP (gaps, MCB_GAP): a jump straight across open columns onto ground at most one block up (`gap.rs`)
+pub const GAP: u8 = 17;
 
 pub const C_MINE: i32 = 400;
 pub const C_CLEAR: i32 = 12;
@@ -389,9 +398,9 @@ fn navcheck() -> bool {
 /// 1 by digging or clearing, 2 on a block it would put, 3 on a column it would put up), bit 4-7 "the cell was expanded
 /// as entered that way". (Read by dry.rs after a search that ran dry.)
 #[inline(always)]
-fn how_bit(h: u8) -> u8 { if h == DIG || h == CLEAR || h == MINE { 2 } else if h == PILLAR || h == BRIDGE { 4 } else if h == TOWER || h == WING { 8 } else { 1 } }
+fn how_bit(h: u8) -> u8 { HOW_BIT[h as usize & 31] }
 /// `how_bit` as a table (WALK ... LADDER)
-const HOW_BIT: [u8; 16] = [1, 1, 1, 4, 4, 2, 2, 2, 1, 1, 8, 1, 1, 8, 1, 1];
+const HOW_BIT: [u8; 32] = [1, 1, 1, 4, 4, 2, 2, 2, 1, 1, 8, 1, 1, 8, 12, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
 
 const NDX: [i32; 4] = [1, -1, 0, 0];
 const NDZ: [i32; 4] = [0, 0, 1, -1];
@@ -488,7 +497,7 @@ impl Bot {
         let cell = &mut self.g.pc[pi];
         let fresh = cell.stamp != e;
         if fresh { self.nav.touched += 1; cell.pad = 0; }
-        cell.stamp = e; cell.cost = c; cell.parent = from; cell.how = h; cell.pad |= HOW_BIT[h as usize & 15];
+        cell.stamp = e; cell.cost = c; cell.parent = from; cell.how = h; cell.pad |= HOW_BIT[h as usize & 31];
         let key = (if self.nav.once { 0 } else { c } + self.nav.heuristic(x, y, z)) as i64;
         let k = self.g.pk(x, y, z);
         if fresh && self.g.dry.rec { self.g.dry.touched.push(k); }
@@ -505,12 +514,13 @@ impl Bot {
     /// outside the grid passes on to `relax_new` all the same, as it is never stamped. `PCell::pad` is only kept when
     /// dry.rs will read it (`rec`).
     #[inline(always)]
+    pub(crate) fn rx_pub<const F: bool>(&mut self, fc: (u16, bool, bool), from: i32, pi: usize, x: i32, y: i32, z: i32, c: i32, h: u8) { self.rx::<F>(fc, from, pi, x, y, z, c, h) }
     fn rx<const F: bool>(&mut self, fc: (u16, bool, bool), from: i32, pi: usize, x: i32, y: i32, z: i32, c: i32, h: u8) {
         if F && !fc.2 {
             debug_assert!(pi < self.g.pc.len());
             let cell = unsafe { self.g.pc.get_unchecked_mut(pi) };
             // (`nav.once`: a cell reached is not taken up again, at whatever cost - read only when the cost is lower)
-            if cell.stamp == fc.0 && (cell.cost <= c || self.nav.once) { if fc.1 { cell.pad |= HOW_BIT[h as usize & 15]; } return; }
+            if cell.stamp == fc.0 && (cell.cost <= c || self.nav.once) { if fc.1 { cell.pad |= HOW_BIT[h as usize & 31]; } return; }
             self.relax_new(from, pi, x, y, z, c, h);
         } else {
             self.relax(from, x, y, z, c, h);
@@ -937,7 +947,12 @@ impl Bot {
         // instead of going down to the floor and putting up a fresh column a block further on. A piece hangs on
         // the column through at most 6 others (the game lets it fall otherwise); the walkway goes when the columns
         // that carry it are taken down.
-        let wing_on = scaffold_rule && tw_on && !probe && !self.no_wings && !self.cleaning && !self.main_done && crate::rev::rev().walk_way && crate::ckpt::armed(self.ticks) && self.behind_pace();
+        // (sl WINGS: in every build's main pass, not only one behind its pace)
+        let wing_on = scaffold_rule && tw_on && !probe && !self.no_wings && !self.cleaning && !self.main_done && crate::rev::rev().walk_way && crate::ckpt::armed(self.ticks) && (crate::sw::sw().wings || self.behind_pace());
+        // (sl STILT: whether stilt steps are offered)
+        let stilt_on = wing_on && crate::sw::sw().stilt && self.count(self.scaffold_item) > 0;
+        // (GAP: asked once per search - not in the clean-up unless MCB_GAP_CLEAN, nor after the main pass with MCB_GAP_MAIN)
+        let gap_now = !probe && { let gs = super::gap::gsw(); gs.on && (gs.clean || !self.cleaning) && (!gs.main_only || !self.main_done) };
         let wing_lone = wing_on && self.walk_down();
         let wing_len = if wing_on { crate::cand::num("MCSIM_WALKLEN", 6) as i32 } else { 0 };
         let door_bits = N_DOOR_MASK | N_CLOSED_GATE;
@@ -1010,9 +1025,9 @@ impl Bot {
                 }
             }
             }
-            let how_i = if probe { (top >> 32) as u8 } else if F { let cell = unsafe { self.g.pc.get_unchecked_mut(p) }; if fc.1 { cell.pad |= HOW_BIT[cell.how as usize & 15] << 4; } cell.how } else { self.nav.nodes[i].how };
-            let on_tower = how_i == TOWER || how_i == WING;
-            let virtual_stand = how_i == PILLAR || how_i == BRIDGE || on_tower;
+            let how_i = if probe { (top >> 32) as u8 } else if F { let cell = unsafe { self.g.pc.get_unchecked_mut(p) }; if fc.1 { cell.pad |= HOW_BIT[cell.how as usize & 31] << 4; } cell.how } else { self.nav.nodes[i].how };
+            let on_tower = how_i == TOWER || how_i == WING || how_i == STILT;
+            let virtual_stand = how_i == PILLAR || how_i == BRIDGE || how_i == TBRIDGE || on_tower;
             self.nav.virtual_stand = virtual_stand;
             // a cell entered by digging or clearing holds scaffold now, but will be empty with the bot standing in it
             let dug = how_i == DIG || how_i == CLEAR || how_i == MINE;
@@ -1127,14 +1142,22 @@ impl Bot {
                             let q = self.cb::<F>(np - l, nx, y - 1, nz);
                             // (not beside any other scaffolding: a run hangs on one column, so that one break drops it)
                             let lone = !wing_lone || F && (0..4).all(|d2| d2 == (d ^ 1) || self.g.nvu(((np - l) as isize + pd[d2]) as usize) & N_TOWER == 0);
-                            if lone && q & N_AIR != 0 && n0 & N_AIR != 0 && (q & N_OPEN != 0 || self.tower_ok(nx, y - 1, nz)) && self.wing_dist(ii) < wing_len {
+                            if lone && q & N_AIR != 0 && n0 & N_AIR != 0 && (q & N_OPEN != 0 || self.tower_ok(nx, y - 1, nz)) {
                                 let tp = self.nav.tower_penalty;
-                                self.rx::<F>(fc, ii, np, nx, y, nz, c + C_TOWER + tp, WING);
+                                if self.wing_dist(ii) < wing_len { self.rx::<F>(fc, ii, np, nx, y, nz, c + C_TOWER + tp, WING); }
+                                else if stilt_on && self.g.is_air(x, y - 2, z) && self.scaffold_ok(x, y - 2, z) {
+                                    let sp = self.nav.scaffold_penalty;
+                                    self.rx::<F>(fc, ii, np, nx, y, nz, c + C_TOWER + tp + C_PILLAR + sp, STILT);
+                                }
                             }
                         }
                     }
                 }
             }
+            // GAP (micro): a jump straight across 1+ open columns onto a floor at most one up (Gap's measured table); not from
+            // the top of a scaffolding column or the bot's own loose blocks (GAP_OFFTEMP off)
+            if gap_now && h == 0 && !dug && head_up && self.gap_clear(x, y + 2, z) && self.gap_clear(x, y + 3, z) && super::gap::gsw().max > 0
+                && (super::gap::gsw().off_temp || !(floor_tower || on_scaffold || virtual_stand)) { self.gap_moves::<F>(fc, ii, x, y, z, c, virtual_stand); }
             let webbed = web != 0 && (self.g.get(x, y + 1, z) == web || self.g.get(x, y + 2, z) == web);
             if sc_on && !webbed && h == 0 && head_up && here & N_AIR != 0 && up1 & N_PASS != 0 && (virtual_stand || dug || below & N_FLAT_TOP != 0)
                 && (here & N_OPEN != 0 || self.scaffold_ok(x, y, z)) {
@@ -1370,7 +1393,13 @@ impl Bot {
         loop {
             let (x, y, z) = if fast { self.g.unpk(i) } else { (self.g.x_of(i as usize), self.g.y_of(i as usize), self.g.z_of(i as usize)) };
             let (par, how) = if fast { let c = &self.g.pc[self.g.pidx(x, y, z)]; (c.parent, c.how) } else { (self.nav.nodes[i as usize].parent, self.nav.nodes[i as usize].how) };
-            if par >= 0 && how == WING { d += 1; i = par; continue; }
+            if par >= 0 && (how == WING || how == STILT) {
+                // (sl STILT: a block with a sturdy top under a walkway piece makes it distance 0)
+                if crate::sw::sw().stilt && t().sturdy_top[self.g.get(x, y - 2, z) as usize] { return d; }
+                d += 1;
+                if how == STILT { return d; }
+                i = par; continue;
+            }
             if par >= 0 && how == TOWER { i = par; continue; }
             let b = self.g.get(x, y - 1, z);
             if t().scaffolding[b as usize] { d += val(b, crate::props::P_DISTANCE) as i32; }
@@ -1400,7 +1429,8 @@ impl Bot {
             let (par, how) = node_of(self, iu);
             self.nav.mv[k] = how;
             if how == PILLAR || how == BRIDGE { self.nav.scaffold_moves += 1; }
-            if how == TOWER || how == WING { self.nav.tower_moves += 1; }
+            if how == TOWER || how == WING || how == STILT { self.nav.tower_moves += 1; }
+            if how == STILT { self.nav.scaffold_moves += 1; }
             i = par;
         }
     }

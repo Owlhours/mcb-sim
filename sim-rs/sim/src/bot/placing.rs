@@ -10,12 +10,12 @@ const NEAR: [f64; 3] = [0.0, -0.19, 0.19];
 
 impl Bot {
     /// Does clicking the given face of a neighbour ever give the wanted state?
-    pub fn face_works(&self, sp: &Spec, face: usize) -> bool {
+    pub fn face_works(&self, sp: &Spec, face: usize, x: i32, y: i32, z: i32) -> bool {
         let Some(tbl) = &sp.table else { return true };
         let want = t().loose[sp.first as usize];
         let from = oracle::index(face, 0, 0, 0, false);
         let to = oracle::index(face, 3, oracle::NYAW - 1, oracle::NPITCH - 1, true);
-        for k in from..=to { let e = tbl[k]; if e != 0 && t().loose[e as usize] == want { return true; } }
+        for k in from..=to { let e = tbl[k]; if e != 0 && t().loose[e as usize] == want && self.gate_ok(e, sp.first, x, y, z) { return true; } }
         false
     }
 
@@ -30,13 +30,13 @@ impl Bot {
         for d in 0..6 {
             if self.helper_skip & (1 << d) != 0 { continue; }
             let (nx, ny, nz) = (x + DX[d], y + DY[d], z + DZ[d]);
-            if self.watch.is_some() && self.watching(x, y, z) { let (so, fw) = (self.scaffold_ok(nx, ny, nz), self.face_works(sp, OPP[d])); let m = format!("helper d={d}: inside={} aboveOrigin={} empty={} ({}) scaffoldOk={so} faceWorks={fw}", self.g.inside(nx, ny, nz), ny >= self.g.oy, self.g.get(nx, ny, nz) == 0, t().name(self.g.get(nx, ny, nz))); self.wlog(&m); }
+            if self.watch.is_some() && self.watching(x, y, z) { let (so, fw) = (self.scaffold_ok(nx, ny, nz), self.face_works(sp, OPP[d], x, y, z)); let m = format!("helper d={d}: inside={} aboveOrigin={} empty={} ({}) scaffoldOk={so} faceWorks={fw}", self.g.inside(nx, ny, nz), ny >= self.g.oy, self.g.get(nx, ny, nz) == 0, t().name(self.g.get(nx, ny, nz))); self.wlog(&m); }
             // (candidate `hang`: the helper may stand in a cell that is still to be built - it is taken away again
             // at once. Two things that each want the other's side to be clicked - a pair of end rods tip to tip -
             // have no other cell for it.)
             let lend = self.hang(8) && self.hang_retry && self.g.inside(nx, ny, nz) && ny >= self.g.oy && self.g.get(nx, ny, nz) == 0 && self.g.tgt[self.g.idx(nx, ny, nz)] != 0 && !self.piston_faces(nx, ny, nz);
             if !self.g.inside(nx, ny, nz) || ny < self.g.oy || self.g.get(nx, ny, nz) != 0 || !(self.scaffold_ok(nx, ny, nz) || lend) { continue; }
-            if !self.face_works(sp, OPP[d]) { continue; }
+            if !self.face_works(sp, OPP[d], x, y, z) { continue; }
             let mut anchored = false;
             for e in 0..6 {
                 if anchored { break; }
@@ -67,7 +67,7 @@ impl Bot {
         for d in 0..6 {
             if tries >= 3 { break; }
             let (nx, ny, nz) = (x + DX[d], y + DY[d], z + DZ[d]);
-            if !self.g.inside(nx, ny, nz) || ny < self.g.oy || self.g.get(nx, ny, nz) != 0 || !self.scaffold_ok(nx, ny, nz) || !self.face_works(sp, OPP[d]) { continue; }
+            if !self.g.inside(nx, ny, nz) || ny < self.g.oy || self.g.get(nx, ny, nz) != 0 || !self.scaffold_ok(nx, ny, nz) || !self.face_works(sp, OPP[d], x, y, z) { continue; }
             for e in 0..6 {
                 if tries >= 3 { break; }
                 let (bx, by, bz) = (nx + DX[e], ny + DY[e], nz + DZ[e]);
@@ -107,7 +107,7 @@ impl Bot {
         if believed == 0 || self.c.w.get(q) != believed { return true; }
         let pred = self.oracle.predict(&self.c.w, it, q, face as u8, [ax, ay, az], false, yaw, pitch, sneak);
         let pa = self.oracle.placed_at;
-        pred != 0 && tb.loose[pred as usize] == tb.loose[want as usize] && pa.x == x && pa.y == y && pa.z == z
+        pred != 0 && tb.loose[pred as usize] == tb.loose[want as usize] && self.gate_ok(pred, want, x, y, z) && pa.x == x && pa.y == y && pa.z == z
     }
 
     pub fn place_from_here(&mut self, x: i32, y: i32, z: i32, tg: u16, sp: &Spec) -> bool {
@@ -142,19 +142,23 @@ impl Bot {
             let cl = self.click.clone();
             let wt = self.watching(x, y, z);
             if wt { self.wlog(&format!("tryPlace: click on {} face {} aim {:.3},{:.3},{:.3} yaw {} pitch {}", self.rel(cl.nx, cl.ny, cl.nz), cl.face, cl.ax - self.g.ox as f64, cl.ay - self.g.oy as f64, cl.az - self.g.oz as f64, cl.yaw, cl.pitch)); }
-            let Some(hit) = self.c.pick(cl.yaw, cl.pitch) else { if wt { self.wlog("tryPlace: crosshair on nothing"); } continue };
+            // (ANYFACE: the click is sent as a forced hit at the very face and point)
+            let force = cl.forced;
+            let hit0 = if force { Some(crate::physics::Hit { pos: crate::geom::p(cl.nx, cl.ny, cl.nz), face: cl.face as u8, loc: [cl.ax, cl.ay, cl.az], inside: false }) } else { self.c.pick(cl.yaw, cl.pitch) };
+            let Some(hit) = hit0 else { if wt { self.wlog("tryPlace: crosshair on nothing"); } continue };
             if hit.pos.x != cl.nx || hit.pos.y != cl.ny || hit.pos.z != cl.nz || hit.face as i32 != cl.face {
                 if wt { self.wlog(&format!("tryPlace: crosshair is on {} face {} ({})", self.rel(hit.pos.x, hit.pos.y, hit.pos.z), hit.face, t().name(self.c.w.get(hit.pos)))); }
                 continue;
             }
             let pred = self.oracle.predict(&self.c.w, sp.item, hit.pos, hit.face, hit.loc, hit.inside, cl.yaw, cl.pitch, sneak);
             let pa = self.oracle.placed_at;
-            if pred == 0 || (tb.loose[pred as usize] != tb.loose[sp.first as usize] && !shoot_for(pred, sp.first)) || pa.x != x || pa.y != y || pa.z != z {
+            if pred == 0 || (tb.loose[pred as usize] != tb.loose[sp.first as usize] && !shoot_for(pred, sp.first)) || !self.gate_ok(pred, sp.first, x, y, z) || pa.x != x || pa.y != y || pa.z != z {
                 if wt { self.wlog(&format!("tryPlace: click would give {} at {}", tb.name(pred), self.rel(pa.x, pa.y, pa.z))); }
                 continue;
             }
             if sp.chest && tb.canon[pred as usize] != tb.canon[self.chest_want(x, y, z, tg) as usize] { continue; }
             self.c.look(cl.yaw, cl.pitch);
+            if force { self.c.force_hit(hit); }
             self.c.click_use();
             if sneak { self.c.sneak(true); }
             self.tick();
@@ -220,7 +224,7 @@ impl Bot {
                 let (yaw, pitch) = (yaw_to(dx, dz), pitch_to(dy, hd));
                 let pred = self.oracle.predict(&self.c.w, sp.item, crate::geom::p(nx, ny, nz), OPP[d] as u8, [ax, ay, az], false, yaw, pitch, false);
                 let pa = self.oracle.placed_at;
-                if pred != 0 && tb.loose[pred as usize] == tb.loose[sp.first as usize] && pa.x == x && pa.y == y && pa.z == z { return true; }
+                if pred != 0 && tb.loose[pred as usize] == tb.loose[sp.first as usize] && self.gate_ok(pred, sp.first, x, y, z) && pa.x == x && pa.y == y && pa.z == z { return true; }
             } }
         }
         false
@@ -260,7 +264,7 @@ impl Bot {
                 if hit.pos.x != nx || hit.pos.y != ny || hit.pos.z != nz || hit.face as usize != OPP[d] { continue; }
                 let pred = self.oracle.predict(&self.c.w, sp.item, hit.pos, hit.face, hit.loc, hit.inside, yaw, pitch, false);
                 let pa = self.oracle.placed_at;
-                if pred == 0 || tb.loose[pred as usize] != tb.loose[sp.first as usize] || pa.x != x || pa.y != y || pa.z != z { continue; }
+                if pred == 0 || tb.loose[pred as usize] != tb.loose[sp.first as usize] || !self.gate_ok(pred, sp.first, x, y, z) || pa.x != x || pa.y != y || pa.z != z { continue; }
                 self.c.look(yaw, pitch);
                 self.c.click_use();
                 self.tick();
@@ -361,7 +365,7 @@ impl Bot {
                     self.oracle.predict(&self.c.w, sp.item, crate::geom::p(nx, ny, nz), OPP[d] as u8, [ax, ay, az], false, yaw, pitch, sneak)
                 };
                 let pa = self.oracle.placed_at;
-                if pred == 0 || tb.loose[pred as usize] != tb.loose[sp.first as usize] || pa.x != x || pa.y != y || pa.z != z { continue; }
+                if pred == 0 || tb.loose[pred as usize] != tb.loose[sp.first as usize] || !self.gate_ok(pred, sp.first, x, y, z) || pa.x != x || pa.y != y || pa.z != z { continue; }
                 if !act { return true; }
                 self.c.look(yaw, pitch);
                 self.c.click_use();
@@ -460,8 +464,29 @@ impl Bot {
     pub fn aim_at_block(&mut self, x: i32, y: i32, z: i32) -> bool {
         let s = self.g.get(x, y, z) as usize;
         if s == 0 { return false; }
+        let sw = crate::sw::sw();
         let b = &t().out_boxes_f32[s];
         let e = self.c.eye();
+        let dirs = self.mi.aim_dirs;
+        // ANYFACE: a use-click needs the block in reach, not in view: the point of its first box nearest the eye, sent
+        // as a forced hit with the next click (not for gates that must face a way)
+        if sw.anyface && dirs == 0xF && b.len() >= 6 {
+            let px = ((x as f32 + b[0]) as f64 + 0.01).max(((x as f32 + b[3]) as f64 - 0.01).min(e[0]));
+            let py = ((y as f32 + b[1]) as f64 + 0.01).max(((y as f32 + b[4]) as f64 - 0.01).min(e[1]));
+            let pz = ((z as f32 + b[2]) as f64 + 0.01).max(((z as f32 + b[5]) as f64 - 0.01).min(e[2]));
+            let (dx, dy, dz) = (px - e[0], py - e[1], pz - e[2]);
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            let hd = (dx * dx + dz * dz).sqrt();
+            if dist <= 4.45 {
+                let yaw = if hd < 1e-6 { self.c.yaw() } else { yaw_to(dx, dz) };
+                let pitch = if dist < 1e-6 { self.c.pitch() } else { pitch_to(dy, hd) };
+                self.c.look(yaw, pitch);
+                let h = super::body::forced_break_hit(x, y, z, px, py, pz);
+                self.c.force_hit(h);
+                self.mi.anyface_uses += 1;
+                return true;
+            }
+        }
         let mut k = 0;
         while k < b.len() {
             // (int + float is float arithmetic in the original)
@@ -477,9 +502,71 @@ impl Bot {
                 if dist > 4.45 || dist < 1e-6 { continue; }
                 let yaw = if hd < 1e-6 { self.c.yaw() } else { yaw_to(dx, dz) };
                 let pitch = pitch_to(dy, hd);
+                if dirs != 0xF && !self.yaw_ok(yaw as f64) { continue; }
                 if let Some(h) = self.c.pick(yaw, pitch) {
                     if h.pos.x == x && h.pos.y == y && h.pos.z == z { self.c.look(yaw, pitch); return true; }
                 }
+            }
+        }
+        // GATE_FACE: points lined up with an allowed direction, at the eye's own x (or z) where the box allows it
+        if dirs != 0xF {
+            let mut k = 0;
+            while k < b.len() {
+                let (x0, y0, z0, x1, y1, z1) = ((x as f32 + b[k]) as f64, (y as f32 + b[k + 1]) as f64, (z as f32 + b[k + 2]) as f64, (x as f32 + b[k + 3]) as f64, (y as f32 + b[k + 4]) as f64, (z as f32 + b[k + 5]) as f64);
+                k += 6;
+                for d in 0..4 {
+                    if (dirs >> d & 1) == 0 { continue; }
+                    let sx = if d == 3 { 1 } else if d == 1 { -1 } else { 0 };
+                    let sz = if d == 0 { 1 } else if d == 2 { -1 } else { 0 };
+                    let (px, pz);
+                    if sx != 0 {
+                        pz = (z0 + 0.01).max((z1 - 0.01).min(e[2]));
+                        px = if sx > 0 { if x0 > e[0] { x0 + 0.005 } else { x1 - 0.005 } } else if x1 < e[0] { x1 - 0.005 } else { x0 + 0.005 };
+                    } else {
+                        px = (x0 + 0.01).max((x1 - 0.01).min(e[0]));
+                        pz = if sz > 0 { if z0 > e[2] { z0 + 0.005 } else { z1 - 0.005 } } else if z1 < e[2] { z1 - 0.005 } else { z0 + 0.005 };
+                    }
+                    for py in [(y0 + y1) / 2.0, y1 - 0.01, y0 + 0.01] {
+                        let (dx, dy, dz) = (px - e[0], py - e[1], pz - e[2]);
+                        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                        let hd = (dx * dx + dz * dz).sqrt();
+                        if dist > 4.45 || hd < 1e-6 { continue; }
+                        let (yaw, pitch) = (yaw_to(dx, dz), pitch_to(dy, hd));
+                        if !self.yaw_ok(yaw as f64) { continue; }
+                        if let Some(h) = self.c.pick(yaw, pitch) {
+                            if h.pos.x == x && h.pos.y == y && h.pos.z == z { self.c.look(yaw, pitch); return true; }
+                        }
+                    }
+                }
+            }
+        }
+        // AIM_GRID: none of those points in view - a thin part may still show a strip of a face: first the way the bot
+        // looks now, then a 3 x 3 grid on every face of every box
+        if sw.aim_grid {
+            let now = if dirs != 0xF && !self.yaw_ok(self.c.yaw() as f64) { None } else { self.c.pick(self.c.yaw(), self.c.pitch()) };
+            if let Some(h) = now { if h.pos.x == x && h.pos.y == y && h.pos.z == z { self.mi.aim_grid += 1; return true; } }
+            let mut k = 0;
+            while k < b.len() {
+                let lo = [(x as f32 + b[k]) as f64, (y as f32 + b[k + 1]) as f64, (z as f32 + b[k + 2]) as f64];
+                let hi = [(x as f32 + b[k + 3]) as f64, (y as f32 + b[k + 4]) as f64, (z as f32 + b[k + 5]) as f64];
+                k += 6;
+                for axis in 0..3 { for side in 0..2 { for u in 0..3 { for v in 0..3 {
+                    let mut pt = [0.0f64; 3];
+                    let (a1, a2) = ((axis + 1) % 3, (axis + 2) % 3);
+                    pt[axis] = if side == 0 { lo[axis] + 0.005 } else { hi[axis] - 0.005 };
+                    pt[a1] = lo[a1] + (hi[a1] - lo[a1]) * (0.15 + 0.35 * u as f64);
+                    pt[a2] = lo[a2] + (hi[a2] - lo[a2]) * (0.15 + 0.35 * v as f64);
+                    let (dx, dy, dz) = (pt[0] - e[0], pt[1] - e[1], pt[2] - e[2]);
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    let hd = (dx * dx + dz * dz).sqrt();
+                    if dist > 4.45 || dist < 1e-6 { continue; }
+                    let yaw = if hd < 1e-6 { self.c.yaw() } else { yaw_to(dx, dz) };
+                    let pitch = pitch_to(dy, hd);
+                    if dirs != 0xF && !self.yaw_ok(yaw as f64) { continue; }
+                    if let Some(h) = self.c.pick(yaw, pitch) {
+                        if h.pos.x == x && h.pos.y == y && h.pos.z == z { self.c.look(yaw, pitch); self.mi.aim_grid += 1; return true; }
+                    }
+                } } } }
             }
         }
         false
@@ -495,7 +582,7 @@ impl Bot {
         for _ in 0..26 {
             let now = self.g.get(x, y, z);
             if now == 0 || self.matches(now, tg) || tb.loose[now as usize] != tb.loose[tg as usize] { break; }
-            if !self.aim_at_block(x, y, z) { break; }
+            if !(if crate::sw::sw().stage >= 1 { self.aim_gate(x, y, z, tg) } else { self.aim_at_block(x, y, z) }) { break; }
             self.c.click_use();
             self.tick();
             if self.g.get(x, y, z) == now { self.tick(); if self.g.get(x, y, z) == now { break; } }
@@ -527,13 +614,14 @@ impl Bot {
         let at = tb.any_top[now as usize];
         let ay = y as f64 + if at == 0 { 0.1 } else { at as f64 / 16.0 };
         let q = crate::geom::p(x, y, z);
-        if ey > ay + 0.05 {
+        let anyface = crate::sw::sw().anyface;
+        if ey > ay + 0.05 || anyface {
             for k in 0..9 {
                 let (ax, az) = (x as f64 + 0.5 + (k % 3 - 1) as f64 * 0.3, z as f64 + 0.5 + (k / 3 - 1) as f64 * 0.3);
                 let (dx, dy, dz) = (ax - ex, ay - ey, az - ez);
                 let hd = (dx * dx + dz * dz).sqrt();
                 if (dx * dx + dy * dy + dz * dz).sqrt() > self.reach - 0.1 { continue; }
-                if !self.ray.cast(&self.g, ex, ey, ez, ax + dx * 0.01, ay + dy * 0.01, az + dz * 0.01, self.reach) || self.ray.hx != x || self.ray.hy != y || self.ray.hz != z || self.ray.face != 1 { continue; }
+                if !anyface && (!self.ray.cast(&self.g, ex, ey, ez, ax + dx * 0.01, ay + dy * 0.01, az + dz * 0.01, self.reach) || self.ray.hx != x || self.ray.hy != y || self.ray.hz != z || self.ray.face != 1) { continue; }
                 let yaw = if hd < 1e-6 { 0f32 } else { yaw_to(dx, dz) };
                 let pitch = pitch_to(dy, hd);
                 let pred = self.oracle.predict(&self.c.w, sp.item, q, crate::geom::UP, [ax, ay, az], false, yaw, pitch, false);
@@ -564,19 +652,21 @@ impl Bot {
             if (dx * dx + dy * dy + dz * dz).sqrt() > self.reach - 0.1 { continue; }
             let yaw = if hd < 1e-6 { self.c.yaw() } else { yaw_to(dx, dz) };
             let pitch = pitch_to(dy, hd);
-            if self.top_up_try(x, y, z, tg, sp, now, yaw, pitch) { return true; }
+            let forced = if crate::sw::sw().anyface { Some(crate::physics::Hit { pos: crate::geom::p(x, y, z), face: crate::geom::UP, loc: [ax, ay, az], inside: false }) } else { None };
+            if self.top_up_try(x, y, z, tg, sp, now, yaw, pitch, forced) { return true; }
         }
         for d in 0..6 {
             let sn = self.c.sneaking();
             if !self.find_click(x, y, z, tg, None, e[0], e[1], e[2], sn, 1 << d) { continue; }
             let cl = self.click.clone();
-            if self.top_up_try(x, y, z, tg, sp, now, cl.yaw, cl.pitch) { return true; }
+            let forced = if crate::sw::sw().anyface { Some(crate::physics::Hit { pos: crate::geom::p(cl.nx, cl.ny, cl.nz), face: cl.face as u8, loc: [cl.ax, cl.ay, cl.az], inside: false }) } else { None };
+            if self.top_up_try(x, y, z, tg, sp, now, cl.yaw, cl.pitch, forced) { return true; }
         }
         false
     }
 
-    fn top_up_try(&mut self, x: i32, y: i32, z: i32, tg: u16, sp: &Spec, now: u16, yaw: f32, pitch: f32) -> bool {
-        let Some(hit) = self.c.pick(yaw, pitch) else { return false };
+    fn top_up_try(&mut self, x: i32, y: i32, z: i32, tg: u16, sp: &Spec, now: u16, yaw: f32, pitch: f32, forced: Option<crate::physics::Hit>) -> bool {
+        let Some(hit) = (if forced.is_some() { forced } else { self.c.pick(yaw, pitch) }) else { return false };
         if t().interactive[self.g.get(hit.pos.x, hit.pos.y, hit.pos.z) as usize] && !self.c.sneaking() { return false; }
         let sn = self.c.sneaking();
         let pred = self.oracle.predict(&self.c.w, sp.item, hit.pos, hit.face, hit.loc, hit.inside, yaw, pitch, sn);
@@ -584,6 +674,7 @@ impl Bot {
         if pred == 0 || pred == now || pa.x != x || pa.y != y || pa.z != z { return false; }
         if !same_block(pred, tg) { return false; }
         self.c.look(yaw, pitch);
+        if let Some(f) = forced { self.c.force_hit(f); }
         self.c.click_use();
         if self.c.sneaking() { self.c.sneak(true); }
         self.tick();
@@ -664,6 +755,12 @@ impl Bot {
     pub fn sweep_here(&mut self) {
         if !self.col_next_set || self.sweeping { return; }
         self.sweeping = true;
+        // SWEEP_ONCE (q-improve): a sweep from the same cell with no tick and no change to the world since the last one,
+        // which put nothing in place, is left out
+        let here = self.g.idx_raw(self.cx(), self.cy(), self.cz()) as i64;
+        let repeat = self.ticks == self.mi.sweep_ticks && self.mi.world_edits == self.mi.sweep_edits && here == self.mi.sweep_cell && self.mi.sweep_none;
+        if repeat && crate::sw::sw().sweep_once { self.sweeping = false; self.mi.sweep_repeats += 1; return; }
+        let placed_was = self.placed;
         let mut again = true;
         let mut rounds = 0;
         while again && rounds < 40 {
@@ -680,6 +777,7 @@ impl Bot {
                 let sp = self.spec(tg);
                 if self.watching(x, y, z) { self.wlog(&format!("sweepHere: placeable={} cur={} have={} bodyIn={} scafInCol={}", sp.placeable, self.g.cur[i], self.count(sp.item), self.body_in(x, y, z), self.scaffold_in_column[self.col(x, z)])); }
                 if !sp.placeable || self.g.cur[i] != 0 || self.count(sp.item) == 0 || self.body_in(x, y, z) { continue; }
+                if self.mi.climb_sweeping && self.mi.sweep_avoid.contains(&(i as i32)) { continue; }
                 if self.scaffold_in_column[self.col(x, z)] != 0 && self.loose_below(x, y, z) { continue; }
                 // (candidate "pots") no pot in passing without its plant: the column would move on over an empty pot
                 let pots = sp.content != 0 && crate::cand::on("pots") && crate::ckpt::armed(self.ticks);
@@ -698,5 +796,8 @@ impl Bot {
             }
         }
         self.sweeping = false;
+        if repeat { self.mi.sweep_repeats += 1; }
+        self.mi.sweeps += 1;
+        self.mi.sweep_ticks = self.ticks; self.mi.sweep_edits = self.mi.world_edits; self.mi.sweep_cell = self.g.idx_raw(self.cx(), self.cy(), self.cz()) as i64; self.mi.sweep_none = self.placed == placed_was;
     }
 }
