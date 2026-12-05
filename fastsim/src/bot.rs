@@ -174,12 +174,14 @@ pub struct Policy {
     pub attach_pen: i32,
     /// micro: the end game's order of passes and its EG_CAP stop (`--old-eg`: fastsim's 11-20 order)
     pub eg_micro: bool,
+    /// micro: ROPE_FAR (+ ROPE_LITTER 64): far ways are left standing in builds behind their pace
+    pub rope_far: bool,
     /// the capped env: the temporary blocks the depot holds (loose, scaffolding), 0 = plenty; per mille of the pieces
     /// taken down that are lost (the drops despawn before they are picked up)
     pub cap_loose: u32, pub cap_tower: u32, pub cap_loss: u32,
 }
 impl Default for Policy {
-    fn default() -> Policy { Policy { reach_plan: 415, reach: 450, face_reach: true, sweep_all: true, seed: 0, search_base: 24, search_per_cell: 4, virtual_routes: true, fetch_scaffold: true, slots: false, wide_retry: false, chain_retry: false, sweep: true, thin_below: true, fail: true, sturdy_floor: true, a_routes: 0, a_place: 0, pick_dy: 4, self_place: true, pick_uncarried: 4000, pick_near: 0, level: 0, strict_helpers: true, orphan: true, close: true, chain: true, shut_in: false, escape: true, strips: 0, strip_tick10: 10, strip_floor: true, strip_min: 8, ledger: false, forced_mine: true, lean_full: true, rope: true, free_climb: false, col_max: usize::MAX, search_dy: true, caps: true, bridge_tgt: true, sturdy_base: true, clean_budget: 2000, clean_towers: true, clean_climb: false, clean_own: false, clean_near: false, clean_again: true, clean_passes: 50, retry_budget: 0, anyface: true, pace_min: 1000, near_clean: true, cover: true, wings: 2, fasttower: true, attach_pen: 10000, eg_micro: true, cap_loose: 0, cap_tower: 0, cap_loss: 40 } }
+    fn default() -> Policy { Policy { reach_plan: 415, reach: 450, face_reach: true, sweep_all: true, seed: 0, search_base: 24, search_per_cell: 4, virtual_routes: true, fetch_scaffold: true, slots: false, wide_retry: false, chain_retry: false, sweep: true, thin_below: true, fail: true, sturdy_floor: true, a_routes: 0, a_place: 0, pick_dy: 4, self_place: true, pick_uncarried: 4000, pick_near: 0, level: 0, strict_helpers: true, orphan: true, close: true, chain: true, shut_in: false, escape: true, strips: 0, strip_tick10: 10, strip_floor: true, strip_min: 8, ledger: false, forced_mine: true, lean_full: true, rope: true, free_climb: false, col_max: usize::MAX, search_dy: true, caps: true, bridge_tgt: true, sturdy_base: true, clean_budget: 2000, clean_towers: true, clean_climb: false, clean_own: false, clean_near: false, clean_again: true, clean_passes: 50, retry_budget: 0, anyface: true, pace_min: 1000, near_clean: true, cover: true, wings: 2, fasttower: true, attach_pen: 10000, eg_micro: true, rope_far: true, cap_loose: 0, cap_tower: 0, cap_loss: 40 } }
 }
 
 #[derive(Default, Debug, Clone)]
@@ -242,6 +244,8 @@ pub struct Stats {
     /// (capped env) pieces taken down, drops lost
     pub give_tries: u64, pub drops_lost: u64,
     pub memo_hits: u64,
+    /// (ROPE_FAR) rope pieces left standing
+    pub rope_orphaned: u64,
 }
 
 pub struct Bot<'a> {
@@ -1383,6 +1387,19 @@ impl<'a> Bot<'a> {
 
     fn undo_rope(&mut self) -> bool {
         if self.rope.is_empty() { return false; }
+        // (ROPE_FAR with ROPE_LITTER, Java Scaffolds.undoRopeImpl: in the main pass of a build behind its pace, a way
+        // whose far end lies 6 or more blocks from the bot is left standing for the clean-up - unless more than 64 of
+        // the bot's loose blocks other than the rope already stand)
+        if self.pol.rope_far && !self.main_done && !self.cleaning_now && self.behind_pace() {
+            let &(_, b) = self.rope.last().unwrap();
+            let (bx, bz) = self.xz(self.c); let (ex, ez) = self.xz(id_c(b));
+            let d = (bx - ex).abs() + (bz - ez).abs() + (self.y as i32 - id_y(b) as i32 - 1).abs();
+            if d >= 6 {
+                let mut n = -(self.rope.len() as i64);
+                for &id in &self.loose_list { if self.w.get(LOOSE, id_c(id), id_y(id)) { n += 1; if n > 64 { break; } } }
+                if n <= 64 { self.st.rope_orphaned += self.rope.len() as u64; self.rope.clear(); return false; }
+            }
+        }
         let mut t = 0u32;
         let mut any = false;
         if let Some(&(_, b)) = self.rope.last() {

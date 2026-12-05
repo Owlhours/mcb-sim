@@ -62,6 +62,7 @@ the capped or client env, small per-build effects. A win in fastsim is a hypothe
 | WALK_WAY / WINGS | route move WING: a scaffolding piece put out sideways from a column top, at most 6 from a standing column; hanging pieces fall with their column | `--no-wings`, `--wings-pace` (q3c: pace-gated only) |
 | FASTTOWER | a tower move is `t_tower_fast` (3) ticks shorter | `--no-fasttower` |
 | ATTACHFIRST (PEN 1000, MINH 3) | pick penalty for a cell with nothing to attach to that a cell still to come beside or below will support, 3+ empty levels under it | `--attach-pen 0` |
+| ROPE_FAR + ROPE_LITTER 64 | (behind pace, main pass) a way whose far end is 6+ blocks away is left standing for the clean-up, unless 64+ other loose blocks stand | `--no-rope-far` |
 | WEB_LATE | cobwebs wait until the end game's first clean-up | (always) |
 | end game order + EG_CAP | D, late D, C, webs, D, C, D, D, C, then rounds C(mine), D, (D), C stopping at the first round with no new low of cells to do + pieces standing | `--old-eg` |
 | timeShort | 45 ticks a piece *standing* + 40,000 (was: a piece ever put up, at most 20,000) | `--old-eg` |
@@ -72,7 +73,7 @@ the capped or client env, small per-build effects. A win in fastsim is a hypothe
 | ROPESTAY, CLIMBSWEEP, SAFEUNDO, MINEFIX, STEPOFF, HANGGUARD | not modelled (finite supply / client only, or no counterpart) | - |
 
 The 11-20 behaviour is approximately `--no-anyface --pace-min 0 --no-cover --no-near-clean --no-wings
---no-fasttower --attach-pen 0 --old-eg --loose-helpers --free-climb --cost t_clean_dy=0`: on dev130 that gives the
+--no-fasttower --attach-pen 0 --old-eg --loose-helpers --free-climb --cost t_clean_dy=0 --no-rope-far`: on dev130 that gives the
 11-21 binary's rows (summed ticks 1.000, geo 1.002, verdicts 130/130; cobwebs now always wait). How it was brought up to date and how to do it again: `SYNC-NOTES.md`.
 
 ### Checking it against Java rows
