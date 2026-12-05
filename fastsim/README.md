@@ -76,6 +76,9 @@ The 11-20 behaviour is approximately `--no-anyface --pace-min 0 --no-cover --no-
 --no-fasttower --attach-pen 0 --old-eg --loose-helpers --free-climb --cost t_clean_dy=0 --no-rope-far`: on dev130 that gives the
 11-21 binary's rows (summed ticks 1.000, geo 1.002, verdicts 130/130; cobwebs now always wait). How it was brought up to date and how to do it again: `SYNC-NOTES.md`.
 
+Lists packed before 2026-12-04 lack the cobweb bit in the palette (cobwebs then count as ordinary cells): run
+`fastsim/prep.sh` (or `fastsim prep`) again.
+
 ### Checking it against Java rows
 
 ```bash

@@ -262,7 +262,6 @@ impl Nav {
         if self.used * 2 > self.mask { self.grow(); }
     }
 
-    /// Searches a route from `start` to `goal` (cell ids). On success the route is in `path` and its cost in `goal_cost`.
     /// (WINGS, Java `wingDist`) through how many sideways pieces the piece under node `key` hangs on a standing column
     fn wing_dist(&self, w: &World<'_>, mut key: u32) -> u32 {
         let mut d = 0;
@@ -275,6 +274,7 @@ impl Nav {
         }
     }
 
+    /// Searches a route from `start` to `goal` (cell ids). On success the route is in `path` and its cost in `goal_cost`.
     pub fn search(&mut self, w: &World<'_>, start: u32, goal: u32, o: Opts) -> bool { self.search_in(w, &[], start, goal, o) }
 
     /// `next`: each column's next cell (the bot's `next`), for A's rule that a loose block may go into a target cell
