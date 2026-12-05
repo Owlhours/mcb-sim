@@ -45,12 +45,13 @@ Made with `tools/resultstable.py`.
 | sl | dev130 | 110000,0 | 130 | 130/130 | 128/130 | 5f74a607 38bef115 |
 | sl | lgfail57 | 64,64 | 57 | 57/57 | 54/57 | 95feb558 8150b182 c78cfc10 |
 | m0 | dev130 | 4096,-4096 | 130 | 130/130 | 127/130 | 5f74a607 38bef115 2f7467b7 |
-| m0 | dev130 | 110000,0 | 55 | 55/55 | 53/55 | 5f74a607 38bef115 |
+| m0 | dev130 | 110000,0 | 130 | 130/130 | 128/130 | 5f74a607 38bef115 |
+| m0 | lgfail57 | 64,64 | 1 | 1/1 | 1/1 |  |
 | micro | dev130 | 64,64 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 |
-| micro | dev130 | 4096,-4096 | 124 | 124/124 | 121/124 | 38bef115 5f74a607 81f49223 |
+| micro | dev130 | 4096,-4096 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 |
 
-Capped env (`MCSIM_CAP=256,64`, item entities modelled; m0, realbench5, seed 0, Java rows with MCB_DETRAND): verdicts
-5/5, no row exact; ticks 895a0944 93,981 / 94,588, 5753c5a2 367,987 / 368,035, bc49ece0 77,575 / 77,999, 08db1867
+Capped env (`MCSIM_CAP=256,64`, item entities modelled; m0, Java rows with MCB_DETRAND): realbench5 seeds 0 and 1 verdicts
+10/10, shap20 seed 0 4/4 (first 4 builds); no row exact. Seed 0 ticks 895a0944 93,981 / 94,588, 5753c5a2 367,987 / 368,035, bc49ece0 77,575 / 77,999, 08db1867
 325,022 / 402,637, b1c53e1f 3,414,526 / 1,339,633 (Java / mcsim).
 
 Speed (aggregate, one core, dev130, shared box): micro 3,156x (GAP turns off the dry-pocket memo), sl 4,823x, q3c 3,544x;
