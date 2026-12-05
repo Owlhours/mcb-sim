@@ -13,26 +13,26 @@ stored Java harness rows (depot env, seed 0), not against `mcsim`.
 
 - **Game time** (fastsim / Java, builds both pass):
   - dev130 (130 builds) against micro: summed **0.94**, geometric mean **1.02**, sd of log ratio 0.25 per build;
-    main pass alone 0.97. Against micro head with gap jumps (113 builds at 64,64): summed 1.06, geo 1.04.
+    main pass alone 0.97. Against micro head with gap jumps (123 builds at 64,64): summed 0.98, geo 1.03.
   - lgfail57 (large failing builds): summed **0.82**, geo 0.86, sd 0.36. Big builds' end game is too short in
     fastsim (about a third of Java's: the clean-up of loose pillars and the walks up and down the build).
-  - huge33, against the huge worker's "best" arm (28 builds): summed 0.95, geo 1.03, sd 0.30.
+  - huge33, against the huge worker's "best" arm (28 builds): summed 0.97, geo 1.06, sd 0.35.
 - **Verdicts:** dev130 128/130; lgfail 46/57; huge 22/28. fastsim still does not predict which large builds fail.
 - **Ranking: do switch effects carry over?** Arms of the stored Java A/B runs, the same switches in fastsim
   (geometric mean of B/A ticks over builds all four runs pass; per-build correlation of log effects):
 
   | effect | list | fastsim | Java | corr |
   |---|---|---|---|---|
-  | ANYFACE (q3c -> af) | dev130 | 0.613 | 0.583 | 0.65 |
-  | q3c -> micro | dev130 | 0.578 | 0.548 | 0.67 |
-  | FASTTOWER (af -> aft) | dev130 | 0.973 | 0.986 | 0.81 |
+  | ANYFACE (q3c -> af) | dev130 | 0.616 | 0.583 | 0.65 |
+  | q3c -> micro | dev130 | 0.580 | 0.548 | 0.66 |
+  | FASTTOWER (af -> aft) | dev130 | 0.972 | 0.986 | 0.81 |
   | WINGS + STILT (af -> afw) | dev130 | 0.993 | 0.990 | 0.31 |
   | af -> all five scaffold switches | dev130 | 0.966 | 0.958 | 0.30 |
-  | ATTACHFIRST (off -> on) | dev130 | 0.976 | 0.978 | 0.34 |
-  | ANYFACE | lgfail | 0.698 | 0.548 | 0.08 |
-  | q3c -> micro | lgfail | 0.654 | 0.531 | 0.31 |
-  | ATTACHFIRST | lgfail | 0.974 | 0.996 | 0.22 |
-  | gap jumps (micro -> head) | dev130 | not modelled (1.000) | 0.998 | - |
+  | ATTACHFIRST (off -> on) | dev130 | 0.974 | 0.978 | 0.34 |
+  | ANYFACE | lgfail | 0.710 | 0.548 | 0.17 |
+  | q3c -> micro | lgfail | 0.666 | 0.531 | 0.35 |
+  | ATTACHFIRST | lgfail | 0.971 | 0.996 | 0.35 |
+  | gap jumps (micro -> head) | dev130 | not modelled (1.000) | 0.993 | - |
 
   Big effects carry over in direction and roughly in size on ordinary builds, and the per-build effects correlate
   0.65-0.8. Small effects (2-4 %) come out with the right average on dev130 but the per-build agreement is weak
@@ -69,7 +69,7 @@ the capped or client env, small per-build effects. A win in fastsim is a hypothe
 | helper blocks | Java's rules (only for blocks that stay without support; a second helper only once the rest stands) | `--loose-helpers` |
 | cost-table climbs | charge the whole rise in pieces (temporary-block counts now within 15-20 % of Java's) | `--free-climb` |
 | clean-up | `t_clean_dy` = 3 ticks a level of a piece's height (the walk up the build that fastsim's ways leave out) | `--cost t_clean_dy=0` |
-| gap jumps (GAP, on at head) | **not modelled**: neutral in the depot (Java 0.998 geo) | - |
+| gap jumps (GAP, on at head) | **not modelled**: neutral in the depot (Java 0.993 geo, summed 0.96) | - |
 | ROPESTAY, CLIMBSWEEP, SAFEUNDO, MINEFIX, STEPOFF, HANGGUARD | not modelled (finite supply / client only, or no counterpart) | - |
 
 The 11-20 behaviour is approximately `--no-anyface --pace-min 0 --no-cover --no-near-clean --no-wings

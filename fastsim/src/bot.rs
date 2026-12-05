@@ -1390,7 +1390,7 @@ impl<'a> Bot<'a> {
         // (ROPE_FAR with ROPE_LITTER, Java Scaffolds.undoRopeImpl: in the main pass of a build behind its pace, a way
         // whose far end lies 6 or more blocks from the bot is left standing for the clean-up - unless more than 64 of
         // the bot's loose blocks other than the rope already stand)
-        if self.pol.rope_far && !self.main_done && !self.cleaning_now && self.behind_pace() {
+        if self.pol.rope_far && self.pol.cap_loose == 0 && !self.main_done && !self.cleaning_now && self.behind_pace() {
             let &(_, b) = self.rope.last().unwrap();
             let (bx, bz) = self.xz(self.c); let (ex, ez) = self.xz(id_c(b));
             let d = (bx - ex).abs() + (bz - ez).abs() + (self.y as i32 - id_y(b) as i32 - 1).abs();
