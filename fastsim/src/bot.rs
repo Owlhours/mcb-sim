@@ -325,9 +325,16 @@ pub struct Bot<'a> {
     /// ways not found since the world last changed (see `route`)
     route_memo: std::collections::HashSet<(u32, u32, u32, u32)>, memo_ver: u64,
     t_start: std::time::Instant,
+    standing_now: u64, standing_at: u64,
 }
 
 /// (diagnostic) FS_VTRACE: one stderr line per cost-table way.
+/// (diagnostic, FS_PROF=1) wall ns and calls by section: plan_stance, do_cell, put-off pick, restock
+pub static PROF: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+fn prof_on() -> bool { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("FS_PROF").is_some()) }
+fn prof_add(k: usize, t0: Option<std::time::Instant>) { if let Some(t) = t0 { PROF[2 * k].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed); PROF[2 * k + 1].fetch_add(1, std::sync::atomic::Ordering::Relaxed); } }
+fn prof_t() -> Option<std::time::Instant> { if prof_on() { Some(std::time::Instant::now()) } else { None } }
+
 fn vtrace() -> bool { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("FS_VTRACE").is_some()) }
 
 impl<'a> Bot<'a> {
@@ -352,7 +359,7 @@ impl<'a> Bot<'a> {
         let c = (w.oz - 2) * w.nx + sx;
         Bot { oracle: None, dirty: Vec::new(), last_a: (0, 0, 0, 0), last_path: String::new(), no_trip: false, phlog: Vec::new(), n_blocked: 0, nav, time, b, pol, c, y: 1, ticks: 0, max_ticks: TICK_LIMIT, inv: vec![0; b.n_items], stock, need: vec![0; b.n_items], need_order: Vec::new(), next: vec![NONE; ncol], all_next: vec![0; ncol],
             elig: vec![0; ncol.div_ceil(64) + 1], att: vec![0; ncol.div_ceil(64) + 1], car: vec![0; ncol.div_ceil(64) + 1], cls: [vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1]], clt: [vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1]], n_good: 0, stale: Vec::new(), n_elig: 0, deferred: Vec::new(), chg: vec![0; ncol], bsig: vec![0; ncol], tries: vec![0; ncol], blocked: vec![0; ncol.div_ceil(64) + 1], blocked_cols: Vec::new(), tower_feet: Vec::new(), loose_list: Vec::new(), rope: Vec::new(), cap_next: None, cleaning_now: false, bad_stand: Vec::new(), ring,
-            scaffold_trips: 0, tower_trips: 0, main_done: false, late_too: false, broken_out: Vec::new(), no_new: false, mend_only: false, status: "done", st: Stats::default(), trace: false, dbg: [0; 6], virt: None, helper_base: None, eye_off: (0, 0), chain_now: false, q2: Default::default(), cover_dud: Vec::new(), cover_sel: Vec::new(), no_virt: false, webs_too: false, route_memo: Default::default(), memo_ver: u64::MAX, t_start: std::time::Instant::now(), w }
+            scaffold_trips: 0, tower_trips: 0, main_done: false, late_too: false, broken_out: Vec::new(), no_new: false, mend_only: false, status: "done", st: Stats::default(), trace: false, dbg: [0; 6], virt: None, helper_base: None, eye_off: (0, 0), chain_now: false, q2: Default::default(), cover_dud: Vec::new(), cover_sel: Vec::new(), no_virt: false, webs_too: false, route_memo: Default::default(), memo_ver: u64::MAX, t_start: std::time::Instant::now(), standing_now: 0, standing_at: u64::MAX, w }
     }
 
     #[inline(always)]
@@ -1070,6 +1077,13 @@ impl<'a> Bot<'a> {
     /// A's `plan_stance` for placing: leaves the route to the stance in the search state.
     #[inline(never)]
     fn plan_stance(&mut self, c: usize, y: usize, target: bool) -> Option<Stance> {
+        let t0 = prof_t();
+        let r = self.plan_stance0(c, y, target);
+        prof_add(0, t0);
+        r
+    }
+
+    fn plan_stance0(&mut self, c: usize, y: usize, target: bool) -> Option<Stance> {
         self.st.plans += 1;
         self.cap_next = None;
         let nx = self.w.nx as i32;
@@ -1147,8 +1161,7 @@ impl<'a> Bot<'a> {
                 // (A: a column stands on scaffolding or on a block with a whole top - not on stairs, a fence, a loose block of the bot's own)
                 if self.pol.sturdy_floor && self.b.sturdy_known && !self.w.get(TOWER, q, base) && (self.w.get(LOOSE, q, base) || (self.w.get(PLACED, q, base) && self.w.get(TGT, q, base) && self.w.pal_at(q, base).class2 & C2_STURDY == 0)) { self.dbg[2] += 1; continue; }
                 // the column's cells must be free and outside the target
-                let mut free = true;
-                for yy in base + 1..=t { if self.w.get(TGT, q, yy) || self.w.get(PLACED, q, yy) { free = false; break; } }
+                let free = !self.w.any_range2(TGT, PLACED, q, base + 1, t);
                 if !free { self.dbg[2] += 1; continue; }
                 let mut cap = false;
                 if !self.can_click(q, t + 1, c, y, self.pol.reach_plan, (q, base + 1, t), mask) {
@@ -1751,6 +1764,13 @@ impl<'a> Bot<'a> {
 
     #[inline(never)]
     fn do_cell(&mut self, c: usize, y: usize) -> u8 {
+        let t0 = prof_t();
+        let r = self.do_cell0(c, y);
+        prof_add(1, t0);
+        r
+    }
+
+    fn do_cell0(&mut self, c: usize, y: usize) -> u8 {
         let p = self.w.pal_at(c, y);
         let it = p.item as usize;
         if self.w.get(LOOSE, c, y) {
@@ -1986,7 +2006,9 @@ impl<'a> Bot<'a> {
     /// A's `restock`: goes to the chests and loads up for the cells that come next (nearest columns, lowest cells first).
     #[inline(never)]
     fn restock(&mut self, must: Option<usize>) {
+        let t0 = prof_t();
         self.restock0(must);
+        prof_add(3, t0);
         self.rebuild_carried();
     }
 
@@ -2169,9 +2191,14 @@ impl<'a> Bot<'a> {
     fn stack_of(&self, it: usize) -> u32 { self.b.item_stack[it] }
 
     // ------------------------------------------------------------------------------------------ after the main pass
-    fn time_short(&self) -> bool {
-        let standing = self.st.scaffold_placed;
-        self.max_ticks.saturating_sub(self.ticks) < 45 * standing.min(20000) + 40000
+    fn time_short(&mut self) -> bool {
+        // (Java `timeShort`: the pieces standing now, counted again every 2,000 ticks; before micro fastsim counted
+        // every piece ever put up, at most 20,000: `--old-timeshort`)
+        let standing = if self.pol.eg_micro {
+            if self.standing_at == u64::MAX || self.ticks >= self.standing_at + 2000 { self.standing_now = self.standing_pieces(); self.standing_at = self.ticks; }
+            self.standing_now
+        } else { self.st.scaffold_placed.min(20000) };
+        self.max_ticks.saturating_sub(self.ticks) < 45 * standing + 40000
     }
 
     fn ph(&mut self, k: char, f: impl FnOnce(&mut Self)) {
@@ -2180,8 +2207,9 @@ impl<'a> Bot<'a> {
         if self.trace { println!("{} M {}", self.ticks, k); }
         self.undo_rope();
         let t0 = std::time::Instant::now();
+        let (pl0, se0, ex0, he0, mh0) = (self.st.plans, self.nav.searches, self.nav.expanded, self.st.helpers, self.st.memo_hits);
         f(self);
-        if std::env::var_os("FS_PHCPU").is_some() { eprintln!("PHCPU {} {} ms", k, t0.elapsed().as_millis()); }
+        if std::env::var_os("FS_PHCPU").is_some() { eprintln!("PHCPU {} {} ms plans {} searches {} expanded {} helpers {} memo {}", k, t0.elapsed().as_millis(), self.st.plans - pl0, self.nav.searches - se0, self.nav.expanded - ex0, self.st.helpers - he0, self.st.memo_hits - mh0); }
         if self.trace { println!("{} M {}", self.ticks, k.to_ascii_lowercase()); }
         self.phlog.push((k, self.ticks - b.0, self.st.placed - b.1, self.st.scaffold_placed - b.2, self.st.plans - b.3, w));
     }
@@ -2199,47 +2227,67 @@ impl<'a> Bot<'a> {
         if n == 0 { self.deferred.clear(); return; }
         let (tw, th) = ((self.w.nx + 7) >> 3, (self.w.nz + 7) >> 3);
         let pos: Vec<(i32, i32, i32)> = cells.iter().map(|&id| { let (x, z) = self.xz(id_c(id)); (x, id_y(id) as i32, z) }).collect();
-        let tile = |p: &(i32, i32, i32)| (p.2 as usize >> 3) * tw + (p.0 as usize >> 3);
-        let mut start = vec![0u32; tw * th + 1];
+        // (tiles of 8 x 8 columns and 8 levels: t = (column tile) * ty + level tile)
+        let ty = (self.w.ny + 7) >> 3;
+        let nt = tw * th * ty;
+        let tile = |p: &(i32, i32, i32)| ((p.2 as usize >> 3) * tw + (p.0 as usize >> 3)) * ty + (p.1 as usize >> 3);
+        let mut start = vec![0u32; nt + 1];
         for p in &pos { start[tile(p) + 1] += 1; }
-        for t in 0..tw * th { start[t + 1] += start[t]; }
+        for t in 0..nt { start[t + 1] += start[t]; }
         let mut fill = start.clone();
         let mut order = vec![0u32; n];
         for (j, p) in pos.iter().enumerate() { let t = tile(p); order[fill[t] as usize] = j as u32; fill[t] += 1; }
-        let mut live: Vec<u32> = (0..tw * th).map(|t| start[t + 1] - start[t]).collect();
+        let mut live: Vec<u32> = (0..nt).map(|t| start[t + 1] - start[t]).collect();
+        let mut endp: Vec<u32> = (0..nt).map(|t| start[t + 1]).collect();
+        let mut tyr: Vec<(i32, i32)> = vec![(i32::MAX, i32::MIN); nt];
+        for p in &pos { let t = tile(p); tyr[t].0 = tyr[t].0.min(p.1); tyr[t].1 = tyr[t].1.max(p.1); }
+        let mut live_tiles: Vec<usize> = (0..nt).filter(|&t| live[t] > 0).collect();
+        let mut order_t: Vec<(i32, (i32, i32, i32), usize)> = Vec::new();
         let mut done = vec![false; n];
         for _ in 0..n {
+            let tsel = prof_t();
             let (bx, bz) = self.xz(self.c);
             let by = self.y as i32;
             let (tx, tz) = (bx >> 3, bz >> 3);
             let mut k = usize::MAX;
             let mut best = i32::MAX;
-            for r in 0..(tw.max(th) as i32) {
-                // (a cell in ring r of tiles is at least (r - 1) * 8 + 1 away)
-                if k != usize::MAX && (r - 1) * 8 >= best { break; }
-                for dz in -r..=r {
-                    let z = tz + dz;
-                    if z < 0 || z >= th as i32 { continue; }
-                    let step = if dz == -r || dz == r { 1 } else { (2 * r).max(1) };
-                    let mut dx = -r;
-                    while dx <= r {
-                        let x = tx + dx;
-                        dx += step;
-                        if x < 0 || x >= tw as i32 { continue; }
-                        let t = z as usize * tw + x as usize;
-                        if live[t] == 0 { continue; }
-                        for q in start[t]..start[t + 1] {
-                            let j = order[q as usize] as usize;
-                            if done[j] { continue; }
-                            let d = (pos[j].0 - bx).abs() + (pos[j].2 - bz).abs() + 2 * (pos[j].1 - by).abs();
-                            if d < best { best = d; k = j; }
-                        }
-                    }
+            // (live tiles by the least distance a cell of theirs can have; ties go as the rings around the bot's tile
+            // took them: ring, row, column, then the order in the tile's list)
+            order_t.clear();
+            for &t in live_tiles.iter() {
+                let t2 = t / ty;
+                let (x, z) = ((t2 % tw) as i32, (t2 / tw) as i32);
+                let (x0, z0) = (x * 8, z * 8);
+                let hx = if bx < x0 { x0 - bx } else if bx > x0 + 7 { bx - x0 - 7 } else { 0 };
+                let hz = if bz < z0 { z0 - bz } else if bz > z0 + 7 { bz - z0 - 7 } else { 0 };
+                let (ylo, yhi) = tyr[t];
+                let hy = if by < ylo { ylo - by } else if by > yhi { by - yhi } else { 0 };
+                let (dx, dz) = (x - tx, z - tz);
+                let r = dx.abs().max(dz.abs());
+                order_t.push((hx + hz + 2 * hy, (r, dz, dx), t));
+            }
+            order_t.sort_unstable();
+            let mut bkey = ((0, 0, 0), 0usize);
+            for &(lb, rk, t) in order_t.iter() {
+                if lb > best { break; }
+                if (endp[t] - start[t]) > 2 * live[t] {
+                    let mut wq = start[t];
+                    for q in start[t]..endp[t] { let j = order[q as usize]; if !done[j as usize] { order[wq as usize] = j; wq += 1; } }
+                    endp[t] = wq;
+                }
+                for q in start[t]..endp[t] {
+                    let j = order[q as usize] as usize;
+                    if done[j] { continue; }
+                    let d = (pos[j].0 - bx).abs() + (pos[j].2 - bz).abs() + 2 * (pos[j].1 - by).abs();
+                    if d < best || (d == best && (rk, j) < bkey) { best = d; k = j; bkey = (rk, j); }
                 }
             }
+            prof_add(2, tsel);
             if k == usize::MAX { break; }
             done[k] = true;
-            live[tile(&pos[k])] -= 1;
+            let tk = tile(&pos[k]);
+            live[tk] -= 1;
+            if live[tk] == 0 { if let Some(p) = live_tiles.iter().position(|&t| t == tk) { live_tiles.swap_remove(p); } }
             if self.time_short() { break; }
             let (c, y) = (id_c(cells[k]), id_y(cells[k]));
             if !self.w.get(DEFER, c, y) { continue; }

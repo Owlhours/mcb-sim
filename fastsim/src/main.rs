@@ -200,6 +200,7 @@ fn main() {
                     st.trip_ticks, st.move_ticks, st.cleanup_ticks, j.left_loose, j.worst, st.a_asked, st.a_no, st.a_unknown, st.a_mined, st.a_ns, st.p_asked, st.p_no, st.p_unknown, st.wings, st.cover_moves, st.cover_placed, st.sk[0], st.sk[1], st.sk[2], st.sk[3], st.sk[4], st.mvh.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("/"), st.clean_visits, st.clean_ysum, st.drops_lost).unwrap();
                 if pol.ledger || pol.strips > 0 { eprintln!("LED\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", b.hash, if j.pass { "PASS" } else { "FAIL" }, status, b.blocks, ticks, st.main_ticks, st.led[0][0], st.led[0][1], st.led[1][0], st.led[1][1], st.led[2][0], st.led[2][1], st.strip_runs, st.strip_walk, st.ph[0], st.cleanup_ticks); }
             }
+            if std::env::var_os("FS_PROF").is_some() { let p = &bot::PROF; let g = |k: usize| p[k].load(std::sync::atomic::Ordering::Relaxed); eprintln!("PROF plan_stance {} ms / {}  do_cell {} ms / {}  restock {} ms / {}  pick {} ms / {}", g(0) / 1000000, g(1), g(2) / 1000000, g(3), g(6) / 1000000, g(7), g(4) / 1000000, g(5)); }
             rtfs.sort_by(|a, b| a.partial_cmp(b).unwrap());
             if !rtfs.is_empty() {
                 eprintln!("builds={} median_rtf={:.0} p10={:.0} p90={:.0} aggregate_rtf={:.0} cpu_ms={:.1}", rtfs.len(), rtfs[rtfs.len() / 2], rtfs[rtfs.len() / 10], rtfs[rtfs.len() * 9 / 10],

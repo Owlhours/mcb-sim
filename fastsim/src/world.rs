@@ -159,6 +159,19 @@ impl<'a> World<'a> {
 
     /// The lowest cell at or above `from` in column `c` with the plane's bit set, if any.
     #[inline(always)]
+    /// Whether any cell lo..=hi of column `c` is set in either plane `p1` or `p2`.
+    pub fn any_range2(&self, p1: usize, p2: usize, c: usize, lo: usize, hi: usize) -> bool {
+        if lo > hi { return false; }
+        let (wa, wb) = (lo >> 6, hi >> 6);
+        for yw in wa..=wb.min(self.w - 1) {
+            let mut m = self.word(p1, c, yw) | self.word(p2, c, yw);
+            if yw == wa { m &= !0u64 << (lo & 63); }
+            if yw == wb { m &= !0u64 >> (63 - (hi & 63)); }
+            if m != 0 { return true; }
+        }
+        false
+    }
+
     pub fn first_at_or_above(&self, plane: usize, c: usize, from: usize) -> Option<usize> {
         let mut yw = from >> 6;
         if yw >= self.w { return None; }
