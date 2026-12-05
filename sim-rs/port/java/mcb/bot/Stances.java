@@ -10,25 +10,19 @@ import java.util.Map;
 import java.util.TreeMap;
 import mcb.build.Site;
 import mcb.build.StateInfo;
-import mcb.env.Client;
-import mcb.env.Oracle;
-import net.minecraft.world.inventory.ContainerInput;
-import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.SlabType;
-import net.minecraft.world.phys.BlockHitResult;
+import mcb.game.Client;
+import mcb.game.Oracle;
 
 /** Choosing where to stand for a cell: somewhere that exists, an edge to lean over, or a temporary column. */
 abstract class Stances extends Placing {
-    Stances(Client c, Grid g, Site site, Oracle oracle) { super(c, g, site, oracle); }
+    Stances(Client c, Grid g, Site site, Oracle oracle, Rules rules) { super(c, g, site, oracle, rules); }
 
-    final int towerState = Block.getId(net.minecraft.world.level.block.Blocks.SCAFFOLDING.defaultBlockState());
-    static final int[] DYS = {0, 1, -1, -2, 2, -3, -4};
-    static final double PLAN_REACH = 4.15;
+    final int towerState = StateInfo.defaultState("scaffolding");
+    /** REACHDOWN (MCB_REACHDOWN, bridging experiment): natural stances also 3 and 4 levels above the cell - standing on
+     *  the build's top surface and reaching down over its edge (ANYFACE: the bottom or side face of a block below). */
+    static final boolean REACHDOWN = Sw.env("MCB_REACHDOWN") != null;
+    static final int[] DYS = REACHDOWN ? new int[] {0, 1, -1, -2, 2, -3, 3, -4, 4} : new int[] {0, 1, -1, -2, 2, -3, -4};
+    static final double PLAN_REACH = Cheat.REACH ? 7.65 : 4.15;
     final int[] candX = new int[64], candY = new int[64], candZ = new int[64], candD = new int[64];
 
     int dbgUnsafe;
@@ -36,8 +30,15 @@ abstract class Stances extends Placing {
     static final boolean FLOAT_CAREFUL = System.getenv("MCB_FLOAT_CAREFUL") != null;
     private int nFloating;
 
+    static final boolean COL_REUSE = Sw.env("MCB_COLREUSE") != null;
+    static final int COL_REUSE_TRIES = Integer.parseInt(System.getenv().getOrDefault("MCB_COLREUSE_TRIES", "4"));
+    final int[][] colCand = new int[48][];
+    int nCand;
+    public long colReused;
+
     Stance planStance(int x, int y, int z, Spec sp, boolean breaking) {
         plans++;
+        nCand = 0;
         nFloating = 0;
         dbgStand = dbgClick = dbgNav = dbgPillar = dbgPillarClick = dbgUnsafe = 0;
         Stance best = null;
@@ -46,7 +47,7 @@ abstract class Stances extends Placing {
         try {
             // 0. on top of the block below the cell itself, placing underfoot with a jump
             if (!breaking && selfPlaceable(x, y, z, sp) && !badStand.contains(g.idx(x, y, z)) && Math.abs(cx() - x) + Math.abs(cz() - z) <= 3 && cy() >= y - 1
-                && route(x, y, z, 600)) {
+                && (depot || !MINE_BUDGET || selfWayDown(x, y, z)) && route(x, y, z, 600)) {
                 best = new Stance(); best.x = x; best.y = y; best.z = z; best.cost = nav.goalCost;
                 nSelf++;
                 return best;
@@ -66,6 +67,7 @@ abstract class Stances extends Placing {
                     if (h < 0 || badStand.contains(g.idx(nx, ny, nz))) continue;
                     dbgStand++;
                     double ex = nx + 0.5, ey = ny + h / 16.0 + 1.62, ez = nz + 0.5;
+                    if (!stanceDirOk(x, z, ex, ez)) continue;
                     boolean ok = breaking ? (planTopUp != 0 ? topUpVisible(x, y, z, planTopUp, sp, ex, ey, ez) : findBreak(x, y, z, ex, ey, ez, click)) : findClick(x, y, z, sp.first, sp.table, ex, ey, ez, false, 0x3f, click);
                     // against chests, doors and other things that react to a click one sneaks (eyes 0.35 lower)
                     if (!ok && !breaking && touchesInteractive && !g.isTower(nx, ny - 1, nz)) ok = findClick(x, y, z, sp.first, sp.table, ex, ey - 0.35, ez, true, 0x3f, click);
@@ -147,7 +149,7 @@ abstract class Stances extends Placing {
                         boolean ok;
                         int lean = -1;
                         double ex = qx + 0.5, ey = top + 1 + 1.62, ez = qz + 0.5;
-                        ok = breaking ? (planTopUp != 0 ? topUpVisible(x, y, z, planTopUp, sp, ex, ey, ez) : findBreak(x, y, z, ex, ey, ez, click)) : findClick(x, y, z, sp.first, sp.table, ex, ey, ez, false, 0x3f, click);
+                        ok = !stanceDirOk(x, z, ex, ez) ? false : breaking ? (planTopUp != 0 ? topUpVisible(x, y, z, planTopUp, sp, ex, ey, ez) : findBreak(x, y, z, ex, ey, ez, click)) : findClick(x, y, z, sp.first, sp.table, ex, ey, ez, false, 0x3f, click);
                         if (!ok && !tw && !breaking && touchesInteractive) ok = findClick(x, y, z, sp.first, sp.table, ex, ey - 0.35, ez, true, 0x3f, click);
                         if (!ok && !tw && !breaking && adjacent && top == y) {
                             int d = o[0] == 1 ? 0 : o[0] == -1 ? 1 : o[1] == 1 ? 2 : 3;   // direction from the cell to the pillar
@@ -160,18 +162,43 @@ abstract class Stances extends Placing {
                         dbgPillarClick++;
                         // (clean-up: a new column only where its foot can be walked away from afterwards)
                         if (breaking && goingAway != null && !safeAfterRemoval(qx, base + 1, qz)) { dbgUnsafe++; continue; }
+                        if (COL_REUSE) { if (nCand < colCand.length) colCand[nCand++] = new int[] {qx, qz, top, base, tw ? 1 : 0, cap ? 1 : 0, lean, nCand}; continue; }
                         towersOff = !tw && !cap;
                         nav.extraEffort = 400 * (top - base);
                         boolean reach2;
-                        try { reach2 = cap ? route(qx, top, qz, 20000) : route(qx, top + 1, qz, 20000); } finally { towersOff = false; nav.extraEffort = 0; }
+                        try { reach2 = cap ? routePlan(qx, top, qz, 20000) : routePlan(qx, top + 1, qz, 20000); } finally { towersOff = false; nav.extraEffort = 0; }
                         if (!reach2) { if (TRACE && verbose && failLogs++ < 200) log("column stance " + rel(qx, top + 1, qz) + (tw ? " tower" : " loose") + " for " + rel(x, y, z) + ": no route, expanded=" + nav.expanded + " base=" + (base - g.oy) + " unreachableCached=" + unreachable.contains(g.idx(qx, top + 1, qz)) + " haveScaffold=" + haveScaffold + " count=" + count(scaffoldItem)); continue; }
                         Stance s = new Stance();
                         s.x = qx; s.y = top + 1; s.z = qz; s.lean = lean; s.cost = nav.goalCost; s.moss = !tw && !cap; s.cap = cap; s.column = top - base;
+                        if (!breaking) noteColumn(qx, top, qz, top - base);
                         nPillarStance++;
+                        if (CLIMB_LOG) log("COLSTANCE for " + rel(x, y, z) + " at " + rel(qx, top + 1, qz) + " col=" + (top - base) + (tw ? " tower" : cap ? " cap" : " loose") + " stand/click/nav=" + dbgStand + "/" + dbgClick + "/" + dbgNav + " rope=" + rope.size());
                         return s;
                     }
                     floating[nFloating % floating.length] = new int[] {qx, top, qz};
                     nFloating++;
+                }
+            }
+            // COL_REUSE (climb experiment, MCB_COLREUSE): of the columns that would do, the one that needs the fewest new
+            // pieces first (an existing column to climb or to grow beats a new one beside it), nearest to the cell next
+            if (COL_REUSE && nCand > 0) {
+                int[][] cs = java.util.Arrays.copyOf(colCand, nCand);
+                java.util.Arrays.sort(cs, (a, b) -> a[2] - a[3] != b[2] - b[3] ? (a[2] - a[3]) - (b[2] - b[3]) : a[7] - b[7]);
+                for (int k = 0; k < cs.length && k < COL_REUSE_TRIES; k++) {
+                    int[] q = cs[k];
+                    int qx = q[0], qz = q[1], top = q[2], base = q[3];
+                    boolean tw = q[4] == 1, cap = q[5] == 1;
+                    towersOff = !tw && !cap;
+                    nav.extraEffort = 400 * (top - base);
+                    boolean reach2;
+                    try { reach2 = cap ? routePlan(qx, top, qz, 20000) : routePlan(qx, top + 1, qz, 20000); } finally { towersOff = false; nav.extraEffort = 0; }
+                    if (!reach2) continue;
+                    Stance s = new Stance();
+                    s.x = qx; s.y = top + 1; s.z = qz; s.lean = q[6]; s.cost = nav.goalCost; s.moss = !tw && !cap; s.cap = cap; s.column = top - base;
+                    nPillarStance++;
+                    if (q[7] != 0) colReused++;
+                    if (CLIMB_LOG) log("COLSTANCE(reuse) for " + rel(x, y, z) + " at " + rel(qx, top + 1, qz) + " col=" + (top - base) + (tw ? " tower" : cap ? " cap" : " loose") + " rank=" + q[7] + " of " + nCand);
+                    return s;
                 }
             }
             // 4. nothing near by to stand a column on (the tip of a steep roof ...): a loose block hung in the air beside
@@ -187,12 +214,12 @@ abstract class Stances extends Placing {
                 if (!g.passable(qx, top + 1, qz) || !g.passable(qx, top + 2, qz) || badStand.contains(g.idx(qx, top + 1, qz))) continue;
                 g.cur[g.idx(qx, top, qz)] = (char) scaffoldState;
                 double ex = qx + 0.5, ey = top + 1 + 1.62, ez = qz + 0.5;
-                boolean ok = breaking ? (planTopUp != 0 ? topUpVisible(x, y, z, planTopUp, sp, ex, ey, ez) : findBreak(x, y, z, ex, ey, ez, click)) : findClick(x, y, z, sp.first, sp.table, ex, ey, ez, false, 0x3f, click);
+                boolean ok = !stanceDirOk(x, z, ex, ez) ? false : breaking ? (planTopUp != 0 ? topUpVisible(x, y, z, planTopUp, sp, ex, ey, ez) : findBreak(x, y, z, ex, ey, ez, click)) : findClick(x, y, z, sp.first, sp.table, ex, ey, ez, false, 0x3f, click);
                 g.cur[g.idx(qx, top, qz)] = 0;
                 if (!ok) continue;
                 nav.extraEffort = few ? 0 : 6000;
                 boolean reached;
-                try { reached = route(qx, top + 1, qz, few ? 6000 : 40000); } finally { nav.extraEffort = 0; }
+                try { reached = routePlan(qx, top + 1, qz, few ? 6000 : 40000); } finally { nav.extraEffort = 0; }
                 if (!reached) continue;
                 Stance s = new Stance();
                 s.x = qx; s.y = top + 1; s.z = qz; s.cost = nav.goalCost;
@@ -203,5 +230,22 @@ abstract class Stances extends Placing {
             reach = 4.5;
         }
         return null;
+    }
+
+    /** (bridging experiment, instrument) a column stance was chosen: its height, and the nearest place along the 4
+     *  directions, at the column top's level, where the build already gives a floor (a straight run of air cells between). */
+    public long colStances, colPieces, colAlt[] = new long[4], colAltPieces[] = new long[4];
+    void noteColumn(int qx, int top, int qz, int h) {
+        colStances++; colPieces += h;
+        int best = 99;
+        for (int d = 0; d < 4; d++) for (int k = 1; k <= 8 && k < best; k++) {
+            int x = qx + DXH[d] * k, z = qz + DZH[d] * k;
+            if (!g.in(x, top, z)) break;
+            if (g.isAir(x, top, z)) continue;
+            if (g.solidCube(x, top, z) && g.stand16(x, top + 1, z) == 0 && !scaffold.contains(g.idx(x, top, z))) best = k;
+            break;
+        }
+        int b = best <= 2 ? 0 : best <= 4 ? 1 : best <= 8 ? 2 : 3;
+        colAlt[b]++; colAltPieces[b] += h;
     }
 }

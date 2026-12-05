@@ -1,4 +1,4 @@
-package mcb.run;
+package mcb.headless;
 
 import mcb.bot.Builder;
 import mcb.bot.Grid;
@@ -6,7 +6,8 @@ import mcb.build.Judge;
 import mcb.build.Site;
 import mcb.build.StateInfo;
 import mcb.build.Target;
-import mcb.env.Client;
+import mcb.env.BotClient;
+import mcb.env.Depot;
 import mcb.env.Env;
 import mcb.schem.Schem;
 import net.minecraft.world.level.block.Block;
@@ -17,12 +18,18 @@ public final class BuildRun {
     /** 48 hours of game time at 20 ticks per second. */
     public static final long TICK_LIMIT = 48L * 3600 * 20;
 
+    /** (scaffold experiment) ticks per activity + counters of the last run. */
+    public static String lastActs = "";
     public static final class Outcome {
         public Judge.Result judge;
+        /** The judge's decoration count (report only: Judge.decoration); null where the build did not run. */
+        public Judge.Decoration decoration;
         public String status = "";
         public long ticks, placed, broken, skipped, trips, scaffoldLeft, scaffoldPlaced, replans, wallMs;
         public long targetBlocks;
         public String skipReasons = "", navStats = "", metrics = "";
+        /** (cheat ladder) removed, looseOut, freed, freedUp, freedDown */
+        public long[] ladder = new long[6];
         @Override public String toString() {
             return String.format("%s | %s | blocks=%d ticks=%d (%.1f t/block) placed=%d broken=%d skipped=%d trips=%d scaffold=%d left=%d replans=%d wall=%.1fs | %s",
                 judge != null && judge.pass ? "PASS" : "FAIL", status, targetBlocks, ticks, targetBlocks == 0 ? 0 : (double) ticks / targetBlocks, placed, broken, skipped, trips,
@@ -33,25 +40,50 @@ public final class BuildRun {
     private static int nextX = 0;
     private static String setupDetail = "";
 
-    private static mcb.env.Oracle oracle;
+    /** (experiment-sites) Build-site corner: -Dsite=X,Z or MCB_SITE=X,Z; default 64,64 (unchanged). The bot's view
+     *  angles are rounded from absolute coordinates, so each site is a different (deterministic) draw. */
+    public static int[] siteXZ() {
+        String v = System.getProperty("site", System.getenv("MCB_SITE"));
+        if (v == null || v.isBlank()) return new int[] {64, 64};
+        String[] p = v.trim().split(",");
+        return new int[] {Integer.parseInt(p[0].trim()), Integer.parseInt(p[1].trim())};
+    }
+
+    private static mcb.env.ServerOracle oracle;
+    /** (experiment onmove) the last run's Builder.profStr() */
+    public static String lastProf = "";
     public static long wallLimitMs = 0;
+    /** (cheat ladder) Temporary blocks / scaffolding put in the chests instead of the usual plenty; -1: the usual. */
+    public static int looseSupply = -1, scaffoldingSupply = -1;
+    /** (cheat ladder) Called with the bot's client and the site once the bot has joined, before it starts. */
+    public static java.util.function.BiConsumer<BotClient, Site> onStart;
+    /** (climb experiment) the builder of the run in progress, for the runner's drop accounting */
+    public static Builder current;
+
+    /** The rules oracle every run in this process shares (its tables are filled as items come up). */
+    public static mcb.env.ServerOracle oracle(Env env) {
+        if (oracle == null) oracle = new mcb.env.ServerOracle(env);
+        return oracle;
+    }
 
     public static Outcome run(Env env, Schem schem, long tickLimit, boolean verbose) {
-        if (oracle == null) oracle = new mcb.env.Oracle(env);
+        oracle(env);
         StateInfo.init();
         long t0 = System.currentTimeMillis();
         Outcome out = new Outcome();
         Target target = new Target(schem);
         out.targetBlocks = target.blocks;
         // every build uses the same site; it is wiped clean after each run
-        int ox = 64, oz = 64;
+        int[] sxz = siteXZ(); int ox = sxz[0], oz = sxz[1];
         long ta = System.currentTimeMillis();
-        Site site = new Site(env, target, ox, oz);
+        Site site = new Site(target, ox, Depot.groundTop(env, ox, oz), oz);
         long tb = System.currentTimeMillis();
-        if (!site.fitsWorld()) { out.status = "too tall for the world"; out.judge = Judge.judge(target, new char[target.ids.length]); return out; }
+        if (!Depot.fitsWorld(env, site)) { out.status = "too tall for the world"; out.judge = Judge.judge(target, new char[target.ids.length]); return out; }
         int scaffoldCount = (int) Math.min(64L * 54 * 20, 64 * 27 + target.blocks * 3 + 64L * target.sy * 2);
         int towerCount = (int) Math.min(64L * 54 * 20, 64 * 27 + target.blocks * 3 + 64L * target.sy * 8);
-        site.setUp(scaffoldCount, towerCount);
+        if (looseSupply >= 0) scaffoldCount = looseSupply;
+        if (scaffoldingSupply >= 0) towerCount = scaffoldingSupply;
+        Depot.setUp(env, site, scaffoldCount, towerCount);
         int depotDepth0 = Site.ROW_GAP + site.depotRows * Site.ROW_PITCH + 2;
         int marginX0 = Math.max(6, site.depotCols * 2 - target.sx + 4);
         env.pinSite(ox - marginX0, oz - depotDepth0, ox + target.sx + marginX0, oz + target.sz + 6, ox, oz - 2);
@@ -59,9 +91,11 @@ public final class BuildRun {
         // MCB_SEED=k: the bot starts k blocks further along the front of the build. Nothing else changes, but the
         // whole run takes another course: the way to measure how much of a verdict is the build and how much is chance.
         int seed = System.getenv("MCB_SEED") == null ? 0 : Integer.parseInt(System.getenv("MCB_SEED"));
-        Client client = env.join("Bot" + (ox / 64), ox + 0.5 + Math.floorMod(seed, Math.max(1, Math.min(target.sx, 12))), site.oy, oz - 2 + 0.5);
+        BotClient client = env.join("Bot" + (ox / 64), ox + 0.5 + Math.floorMod(seed, Math.max(1, Math.min(target.sx, 12))), site.oy, oz - 2 + 0.5);
         long td = System.currentTimeMillis();
         setupDetail = "target=" + (ta - t0) + " site=" + (tb - ta) + " chests+pin=" + (tc - tb) + " join=" + (td - tc);
+        DetRand.reset(env, client, seed);   // MCB_DETRAND: drops repeat (no-op otherwise)
+        if (onStart != null) onStart.accept(client, site);
         client.collectPacketStats = verbose;
         for (int i = 0; i < 3; i++) client.tick();
         client.clearChanges();
@@ -72,9 +106,10 @@ public final class BuildRun {
         Grid grid = new Grid(ox, site.oy, oz, target.sx, target.sy, target.sz, target.ids, marginX, depotDepth, 6, top, ground);
         long tSetup = System.currentTimeMillis() - t0;
         Builder b = new Builder(client, grid, site, oracle);
+        current = b;
         b.maxTicks = tickLimit;
         b.wallLimitMs = wallLimitMs;
-        b.verbose = verbose;
+        b.verbose = verbose || System.getenv("MCB_VERBOSE") != null;
         try {
             b.run();
         } catch (RuntimeException e) {
@@ -85,12 +120,21 @@ public final class BuildRun {
         out.status = b.status;
         out.skipReasons = b.skipReasons.toString();
         out.navStats = b.navStats();
+        lastProf = b.profStr();
         out.metrics = b.metrics();
+        if (System.getenv("MCB_GAP_PROF") != null) System.out.println("PROF ticks=" + b.ticks + " use=" + b.tickUse + " moves=" + java.util.Arrays.toString(b.moveTicks) + " counts=" + java.util.Arrays.toString(b.moveCount) + " travel=" + b.travelTicks + "/" + b.travels);
         out.ticks = b.ticks; out.placed = b.placed; out.broken = b.broken; out.skipped = b.skippedCells; out.trips = b.trips;
         out.scaffoldLeft = b.scaffoldLeft(); out.scaffoldPlaced = b.scaffoldPlaced; out.replans = b.replans;
-        out.navStats += " busy[" + env.busyReport() + "] ticks full/idle=" + env.fullTicks + "/" + env.idleTicks + " loadedChunks=" + env.level.getChunkSource().getLoadedChunksCount() + " entities=" + com.google.common.collect.Iterables.size(env.level.getAllEntities());
+        if (System.getenv("MCB_MTRACE") != null) System.err.println("BRK " + b.BREAK_LOG + " placed=" + b.placed + " broken=" + b.broken + " misplaced=" + b.misplaced + " failedClicks=" + b.failedClicks);
+        out.ladder = new long[] { b.scaffoldRemoved, b.looseOut, b.freed, b.freedUp, b.freedDown, b.scaffoldPeak };
+        // (scaffold experiment) ticks per activity and the new behaviours' counters, for the row's last column
+        { StringBuilder sb = new StringBuilder(); for (var e : b.tickUse.entrySet()) sb.append(e.getKey().replace(' ', '_').replace(':', '_')).append(':').append(e.getValue()).append(','); sb.append(b.scafCounters()); lastActs = sb.toString(); }
+        out.navStats += " busy[" + env.busyReport() + "] ticks full/idle=" + env.fullTicks + "/" + env.idleTicks + " hopperSkip/scans=" + env.hopperSkipTicks + "/" + env.hopperScans + " loadedChunks=" + env.level.getChunkSource().getLoadedChunksCount() + " entities=" + com.google.common.collect.Iterables.size(env.level.getAllEntities());
         for (int i = 0; i < 5; i++) env.tickServer();
-        out.judge = Judge.judge(target, site.snapshot());
+        char[] snap = site.snapshot(mcb.mc.Convert.view(env.level));
+        mcb.mc.GameSurvival surv = new mcb.mc.GameSurvival(env.level);
+        out.judge = Judge.judge(target, snap, surv);
+        out.decoration = Judge.decoration(target, snap, surv);
         if (verbose) System.out.println("PACKETS " + client.packetStats + " tracked=" + env.level.getChunkSource().chunkMap.isChunkTracked(client.player, (ox + 4) >> 4, 0));
         if (verbose) {
             // where the bot's picture of the world and the world disagree
@@ -101,7 +145,7 @@ public final class BuildRun {
                 if (y < grid.oy) continue;
                 int w = Block.getId(env.level.getBlockState(p.set(x, y, z)));
                 if (StateInfo.air[w]) w = 0;
-                if (w != grid.cur[i] && !(StateInfo.state[w].getBlock() == Blocks.CHEST)) { diff++; System.out.println("MIRROR MISMATCH at " + (x - ox) + "," + (y - site.oy) + "," + (z - oz) + " world=" + StateInfo.name(w) + " bot=" + StateInfo.name(grid.cur[i])); }
+                if (w != grid.cur[i] && !(StateInfo.block[w] == StateInfo.block[StateInfo.defaultState("chest")])) { diff++; System.out.println("MIRROR MISMATCH at " + (x - ox) + "," + (y - site.oy) + "," + (z - oz) + " world=" + StateInfo.name(w) + " bot=" + StateInfo.name(grid.cur[i])); }
             }
         }
         env.server.getPlayerList().remove(client.player);

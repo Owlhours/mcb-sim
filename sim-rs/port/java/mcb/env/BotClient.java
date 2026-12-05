@@ -3,6 +3,7 @@ package mcb.env;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import java.util.ArrayDeque;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.core.Direction;
 import net.minecraft.network.HashedStack;
 import net.minecraft.network.protocol.Packet;
@@ -13,13 +14,11 @@ import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
-import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
-import net.minecraft.network.protocol.game.ServerboundSwingPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.InteractionHand;
@@ -34,7 +33,8 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * The bot's game client. This is the only way the bot may observe or affect the world, and it offers exactly what
+ * The bot's game client for a server-side bot player (the singleplayer mod and the headless runs): the planner's
+ * {@link mcb.game.Client} on a {@link BotPlayer}. This is the only way the bot may observe or affect the world, and it offers exactly what
  * a person at a keyboard and mouse has: turn the view, hold movement keys, left/right click, pick a hotbar slot,
  * click slots in an open inventory/chest screen. One call to {@link #tick()} is one client tick followed by one
  * server tick.
@@ -45,8 +45,11 @@ import net.minecraft.world.phys.Vec3;
  * (ServerGamePacketListenerImpl.handleUseItemOn, handlePlayerAction, handleContainerClick ...), so every server-side
  * check (reach, placement rules, break timing, container validity) applies. What the crosshair points at is found
  * with the same ray cast the client uses (Entity.pick over block outline shapes, block interaction range).
+ *
+ * Where the vanilla client differs between game versions (the arm-swing packets, the teleport confirmation, ...) this
+ * class asks {@link ClientProtocol}, which each version implements in its own overlay (adapter/versions/&lt;mc&gt;).
  */
-public final class Client {
+public final class BotClient implements mcb.game.Client {
     private final Env env;
     public final BotPlayer player;
     private final FakeConnection conn;
@@ -65,6 +68,7 @@ public final class Client {
     private int rightClickDelay, missTime;
     private boolean isDestroying;
     private BlockPos destroyPos = new BlockPos(-1, -1, -1);
+    private Direction destroyFace;        // MultiPlayerGameMode.destroyDirection (only kept where the version has it)
     private ItemStack destroyingItem = ItemStack.EMPTY;
     private float destroyProgress;
     private int destroyDelay;
@@ -80,7 +84,7 @@ public final class Client {
     private int nChanges;
     public long teleports;
 
-    Client(Env env, BotPlayer player, FakeConnection conn) {
+    BotClient(Env env, BotPlayer player, FakeConnection conn) {
         this.env = env;
         this.player = player;
         this.conn = conn;
@@ -135,7 +139,9 @@ public final class Client {
             net.handleChunkBatchReceived(new ServerboundChunkBatchReceivedPacket(25.0f));
         }
         while (!pendingTeleports.isEmpty()) {
-            net.handleAcceptTeleportPacket(new ServerboundAcceptTeleportationPacket(pendingTeleports.poll()));
+            // ClientPacketListener.handleMovePlayer: confirm, and (since 26.3) stop breaking
+            ClientProtocol.acceptTeleport(net, pendingTeleports.poll(), player);
+            if (ClientProtocol.STOP_BREAK_ON_TELEPORT) stopDestroyBlock();
             teleports++;
         }
         if (nChanges < 0) throw new IllegalStateException();
@@ -150,70 +156,132 @@ public final class Client {
     }
 
     // ------------------------------------------------------------------ observation
-    public double x() { return player.getX(); }
-    public double y() { return player.getY(); }
-    public double z() { return player.getZ(); }
-    public Vec3 velocity() { return player.getDeltaMovement(); }
-    public boolean onGround() { return player.onGround(); }
-    public boolean horizontalCollision() { return player.horizontalCollision; }
-    public float yaw() { return yaw; }
-    public float pitch() { return pitch; }
-    public Vec3 eye() { return player.getEyePosition(); }
-    public double reach() { return player.blockInteractionRange(); }
-    public boolean sneaking() { return player.isShiftKeyDown(); }
+    @Override public double x() { return player.getX(); }
+    @Override public double y() { return player.getY(); }
+    @Override public double z() { return player.getZ(); }
+    @Override public mcb.game.Vec3 velocity() { Vec3 v = player.getDeltaMovement(); return new mcb.game.Vec3(v.x, v.y, v.z); }
+    @Override public boolean onGround() { return player.onGround(); }
+    @Override public boolean horizontalCollision() { return player.horizontalCollision; }
+    @Override public float yaw() { return yaw; }
+    @Override public float pitch() { return pitch; }
+    @Override public mcb.game.Vec3 eye() { Vec3 e = player.getEyePosition(); return new mcb.game.Vec3(e.x, e.y, e.z); }
+    @Override public double reach() { return player.blockInteractionRange(); }
+    private BlockHitResult forcedHit;
+    @Override public void forceHit(mcb.game.Hit h) {
+        forcedHit = new BlockHitResult(new Vec3(h.px, h.py, h.pz), Direction.from3DDataValue(h.face), new BlockPos(h.x, h.y, h.z), false);
+    }
+    @Override public void setReach(double r) {
+        var a = player.getAttribute(Attributes.BLOCK_INTERACTION_RANGE);
+        if (a != null) a.setBaseValue(r);
+    }
+    @Override public boolean sneaking() { return player.isShiftKeyDown(); }
+    @Override public float health() { return player.getHealth(); }
+    @Override public boolean dead() { return player.isDeadOrDying(); }
 
     /** What the client knows of the world (loaded chunks around the player). */
     public BlockState block(BlockPos pos) { return env.level.getBlockState(pos); }
+    @Override public int blockAt(int x, int y, int z) { return Block.getId(env.level.getBlockState(new BlockPos(x, y, z))); }
     public net.minecraft.world.level.Level level() { return env.level; }
+    @Override public boolean loaded(int x, int z) { return loaded(env.level, x, z); }
+    @Override public boolean neighborSignal(int x, int y, int z) { return env.level.hasNeighborSignal(new BlockPos(x, y, z)); }
 
-    public int changeCount() { return nChanges; }
+    /** Whether the chunk holding (x, z) is loaded in {@code level}. */
+    public static boolean loaded(net.minecraft.world.level.Level level, int x, int z) { return level.hasChunk(x >> 4, z >> 4); }
+    /** Chunks that arrived since the last call, as ChunkPos longs. The server-side bot is never sent chunks it has to
+     *  read again (its site is pinned): always none. */
+    @Override public long[] takeLoadedChunks() { return NO_CHUNKS; }
+    private static final long[] NO_CHUNKS = new long[0];
+
+    @Override public int changeCount() { return nChanges; }
     /** Returns the backing array of {x,y,z,stateId} quadruples; valid entries: changeCount(). Call clearChanges() after. */
-    public int[] changes() { return changes; }
-    public void clearChanges() { nChanges = 0; }
+    @Override public int[] changes() { return changes; }
+    @Override public void clearChanges() { nChanges = 0; }
 
-    public ItemStack inventorySlot(int i) { return player.getInventory().getItem(i); } // 0-8 hotbar, 9-35 main
-    public int selectedSlot() { return player.getInventory().getSelectedSlot(); }
-    public boolean screenOpen() { return inventoryScreen || openContainerId >= 0; }
-    public boolean containerOpen() { return openContainerId >= 0; }
+    @Override public int[] lyingItems(double r) {
+        var list = player.level().getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, player.getBoundingBox().inflate(r), e -> e.isAlive() && e.onGround());
+        int[] out = new int[list.size() * 5];
+        int k = 0;
+        for (var e : list) {
+            net.minecraft.core.BlockPos p = e.blockPosition();
+            out[k++] = p.getX(); out[k++] = p.getY(); out[k++] = p.getZ();
+            out[k++] = mcb.mc.BlockFacts.itemId(e.getItem().getItem()); out[k++] = e.getItem().getCount();
+        }
+        return out;
+    }
+    @Override public mcb.game.Stack inventorySlot(int i) { return stack(player.getInventory().getItem(i)); } // 0-8 hotbar, 9-35 main
+    @Override public int count(int item) { return mcb.mc.Convert.count(player.getInventory(), item); }
+    @Override public int selectedSlot() { return player.getInventory().getSelectedSlot(); }
+    @Override public boolean screenOpen() { return inventoryScreen || openContainerId >= 0; }
+    @Override public boolean containerOpen() { return openContainerId >= 0; }
     public AbstractContainerMenu menu() { return player.containerMenu; }
+    @Override public int menuSize() { return player.containerMenu.slots.size(); }
+    @Override public mcb.game.Stack menuSlot(int slot) { return stack(player.containerMenu.getSlot(slot).getItem()); }
+    @Override public mcb.game.Stack cursor() { return stack(player.containerMenu.getCarried()); }
+    @Override public String menuName() { return player.containerMenu.getClass().getSimpleName(); }
     /** The block face under the crosshair as of the last tick's pick (null if none within reach). */
-    public BlockHitResult lastHit() { return hit instanceof BlockHitResult b && b.getType() == HitResult.Type.BLOCK ? b : null; }
-    public boolean isBreaking() { return isDestroying; }
+    @Override public mcb.game.Hit lastHit() { return hit instanceof BlockHitResult b && b.getType() == HitResult.Type.BLOCK ? mcb.mc.Convert.hit(b) : null; }
+    @Override public boolean isBreaking() { return isDestroying; }
+
+    static mcb.game.Stack stack(ItemStack s) { return mcb.mc.Convert.stack(s); }
 
     // ------------------------------------------------------------------ inputs
-    public void look(float yaw, float pitch) {
+    @Override public void look(float yaw, float pitch) {
         this.yaw = yaw;
         this.pitch = Math.max(-90.0f, Math.min(90.0f, pitch));
     }
 
-    public void keys(boolean forward, boolean back, boolean left, boolean right, boolean jump, boolean sneak, boolean sprint) {
+    @Override public void keys(boolean forward, boolean back, boolean left, boolean right, boolean jump, boolean sneak, boolean sprint) {
         kForward = forward; kBack = back; kLeft = left; kRight = right; kJump = jump; kSneak = sneak; kSprint = sprint;
     }
 
-    public void releaseKeys() { keys(false, false, false, false, false, false, false); }
-    public void sneak(boolean s) { kSneak = s; }
-    public void jump(boolean j) { kJump = j; }
+    @Override public void releaseKeys() { keys(false, false, false, false, false, false, false); }
+    @Override public void sneak(boolean s) { kSneak = s; }
+    @Override public void jump(boolean j) { kJump = j; }
 
     /** Number key 1-9. */
-    public void selectSlot(int slot) { wantSlot = slot; }
+    @Override public void selectSlot(int slot) { wantSlot = slot; }
     /** One press of the use button (right click) during the next tick. */
-    public void clickUse() { useClick = true; }
+    @Override public void clickUse() { useClick = true; }
     /** One press of the attack button (left click) during the next tick. */
-    public void clickAttack() { attackClick = true; }
-    public void holdAttack(boolean held) { attackHeld = held; }
-    public void holdUse(boolean held) { useHeld = held; }
+    @Override public void clickAttack() { attackClick = true; }
+    @Override public void holdAttack(boolean held) { attackHeld = held; }
+    @Override public void holdUse(boolean held) { useHeld = held; }
 
     /** 'E': open the own-inventory screen. While any screen is open, movement keys and world clicks are ignored. */
-    public void openInventory() { wantOpenInventory = true; }
+    @Override public void openInventory() { wantOpenInventory = true; }
     /** Esc. */
-    public void closeScreen() { wantCloseScreen = true; }
+    @Override public void closeScreen() { wantCloseScreen = true; }
     /** A mouse click on a slot of the open screen (processed one per tick). */
-    public void clickSlot(int slot, int button, ContainerInput type) { screenClicks.add(new int[] {slot, button, type.ordinal()}); }
-    public int queuedSlotClicks() { return screenClicks.size(); }
+    @Override public void clickSlot(int slot, int button, mcb.game.SlotClick type) { screenClicks.add(new int[] {slot, button, ContainerInput.valueOf(type.name()).ordinal()}); }
+    @Override public int queuedSlotClicks() { return screenClicks.size(); }
 
     // ------------------------------------------------------------------ the tick
-    public void tick() {
+    /**
+     * A fingerprint of everything the bot did, tick by tick: the view, the keys, the clicks, the slot and screen
+     * actions it asked for, and where the player then was. Two runs with the same trace played the same course.
+     * Observation only; it changes nothing.
+     */
+    public long trace = 0xcbf29ce484222325L;
+    private void traceIn(long v) { trace = (trace ^ v) * 0x100000001b3L; }
+
+    /** (multibot) The team this bot ticks with, and the thread its planner runs on; null: alone. */
+    public Team team;
+    Thread thread;
+
+    /** (checks) Run at the end of each tick; null: nothing. */
+    public Runnable afterTick;
+
+    @Override public void tick() {
+        tick0();
+        if (afterTick != null) afterTick.run();
+    }
+
+    private void tick0() {
         ticks++;
+        traceIn(Float.floatToIntBits(yaw)); traceIn(Float.floatToIntBits(pitch));
+        traceIn((kForward ? 1 : 0) | (kBack ? 2 : 0) | (kLeft ? 4 : 0) | (kRight ? 8 : 0) | (kJump ? 16 : 0) | (kSneak ? 32 : 0) | (kSprint ? 64 : 0)
+            | (useHeld ? 128 : 0) | (attackHeld ? 256 : 0) | (useClick ? 512 : 0) | (attackClick ? 1024 : 0) | (wantCloseScreen ? 2048 : 0) | (wantOpenInventory ? 4096 : 0));
+        traceIn(wantSlot); traceIn(screenClicks.size());
         acceptTeleports();
         // view direction: the mouse turns the player continuously; by tick time the new angles are in effect
         player.setYRot(yaw);
@@ -229,6 +297,7 @@ public final class Client {
         wantSlot = -1;
         if (!screenOpen()) {
             hit = player.pick(player.blockInteractionRange(), 1.0f, false);
+            if (forcedHit != null) { hit = forcedHit; forcedHit = null; }
             handleKeybinds();
             if (missTime > 0) missTime--;
         } else {
@@ -246,9 +315,10 @@ public final class Client {
         // which chunks are kept loaded around the player; do that part here.
         if (!env.pinned()) env.level.getChunkSource().move(player);
 
-        // --- the server's tick ---
-        env.tick(player);
+        // --- the server's tick --- (multibot: once per round of the team, see Team)
+        if (team != null) team.endTurn(this); else env.tick(player);
         acceptTeleports();
+        traceIn(Double.doubleToLongBits(player.getX())); traceIn(Double.doubleToLongBits(player.getY())); traceIn(Double.doubleToLongBits(player.getZ()));
     }
 
     private void handleKeybinds() {
@@ -292,7 +362,7 @@ public final class Client {
         if (hit instanceof BlockHitResult b && b.getType() == HitResult.Type.BLOCK) {
             env.noteAction();
             net.handleUseItemOn(new ServerboundUseItemOnPacket(InteractionHand.MAIN_HAND, b, ++sequence));
-            net.handleAnimate(new ServerboundSwingPacket(InteractionHand.MAIN_HAND));
+            ClientProtocol.useSwing(net);
         }
     }
 
@@ -306,7 +376,7 @@ public final class Client {
         } else {
             missTime = 10;
         }
-        net.handleAnimate(new ServerboundSwingPacket(InteractionHand.MAIN_HAND));
+        ClientProtocol.attackSwing(net);
         return instant;
     }
 
@@ -316,7 +386,7 @@ public final class Client {
         if (missTime > 0 || player.isUsingItem()) return;
         if (down && hit instanceof BlockHitResult b && b.getType() == HitResult.Type.BLOCK) {
             if (!env.level.getBlockState(b.getBlockPos()).isAir()) {
-                if (continueDestroyBlock(b.getBlockPos(), b.getDirection())) net.handleAnimate(new ServerboundSwingPacket(InteractionHand.MAIN_HAND));
+                if (continueDestroyBlock(b.getBlockPos(), b.getDirection())) ClientProtocol.attackSwing(net);
             }
             return;
         }
@@ -340,6 +410,7 @@ public final class Client {
                 destroyPos = pos.immutable();
                 destroyingItem = player.getMainHandItem().copy();
                 destroyProgress = 0.0f;
+                if (ClientProtocol.REPORTS_BREAK_FACE) destroyFace = face;
             }
             // the server destroys the block itself when it computes the same instant-break condition
             net.handlePlayerAction(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, pos, face, ++sequence));
@@ -371,8 +442,14 @@ public final class Client {
                 env.noteAction();
                 isDestroying = false;
                 net.handlePlayerAction(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK, pos, face, ++sequence));
+                if (ClientProtocol.REPORTS_BREAK_FACE) destroyFace = null;
                 destroyProgress = 0.0f;
                 destroyDelay = 5;
+            } else if (ClientProtocol.REPORTS_BREAK_FACE) {
+                if (destroyFace != face) {
+                    destroyFace = face;
+                    ClientProtocol.breakFaceChanged(net, pos, face);
+                }
             }
             return true;
         }

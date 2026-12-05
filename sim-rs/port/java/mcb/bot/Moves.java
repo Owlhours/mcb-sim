@@ -1,5 +1,7 @@
 package mcb.bot;
 
+import mcb.build.ItemInfo;
+import mcb.game.Hit;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import java.util.ArrayList;
@@ -10,17 +12,8 @@ import java.util.Map;
 import java.util.TreeMap;
 import mcb.build.Site;
 import mcb.build.StateInfo;
-import mcb.env.Client;
-import mcb.env.Oracle;
-import net.minecraft.world.inventory.ContainerInput;
-import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.SlabType;
-import net.minecraft.world.phys.BlockHitResult;
+import mcb.game.Client;
+import mcb.game.Oracle;
 
 /**
  * Getting about: finding routes and walking them (steps, jumps, drops, doors, scaffolding columns, pillars and
@@ -28,7 +21,7 @@ import net.minecraft.world.phys.BlockHitResult;
  * the bot from going where it could not get out again.
  */
 abstract class Moves extends BuildState {
-    Moves(Client c, Grid g, Site site, Oracle oracle) { super(c, g, site, oracle); }
+    Moves(Client c, Grid g, Site site, Oracle oracle, Rules rules) { super(c, g, site, oracle, rules); }
 
     /**
      * Standing on a half-height floor (bottom slabs) with no way up: nothing can be pillared from here. Take out
@@ -84,9 +77,24 @@ abstract class Moves extends BuildState {
 
     /** @param breaking also count a way that breaks through the build (by hand, in reasonable time) */
     boolean wayOut(int x, int y, int z, boolean breaking) {
+        // PLAN_EXIT (gapsplan, Plan): the way out is found without the option (gap jumps): MCB_PLAN_EXIT=all for every
+        // check, =go only for the check before a route with a jump (then the remembered ways, found with jumps, are
+        // neither joined nor added to)
+        boolean noGap = nav.gapOn && (Plan.EXIT_ALL || (Plan.EXIT_GO && exitNoGap));
+        if (!noGap) return wayOut0(x, y, z, breaking);
+        boolean usableWas = witnessUsable, learnWas = witnessLearn;
+        if (!Plan.EXIT_ALL) { witnessUsable = false; witnessLearn = false; }
+        nav.gapOn = false;
+        Plan.exitChecks++;
+        try { return wayOut0(x, y, z, breaking); } finally { nav.gapOn = true; witnessUsable = usableWas; witnessLearn = learnWas; }
+    }
+    /** PLAN_EXIT: the next wayOut is the check before a route with a gap jump. */
+    boolean exitNoGap;
+
+    boolean wayOut0(int x, int y, int z, boolean breaking) {
         trapChecks++;
         Site.Stock first = stock.get(0);
-        int ax = first.chestX, ay = g.oy, az = first.chestZ + 1;
+        int ax = standX(first), ay = standY(first), az = standZ(first);
         int[] path = java.util.Arrays.copyOf(nav.path, nav.length * 3);
         byte[] move = java.util.Arrays.copyOf(nav.move, nav.length);
         int len = nav.length, cost = nav.goalCost, sm = nav.scaffoldMoves, tm = nav.towerMoves;
@@ -107,7 +115,7 @@ abstract class Moves extends BuildState {
         nav.stopAt = join ? exitNodes : null;
         nav.effort = 4;
         boolean ok;
-        try { ok = X_EXIT ? nav.search(x, y, z, ax, ay, az, 20000, null) : nav.search(x, y, z, ax, ay, az, 96, null) || nav.expanded > 96; }
+        try { ok = X_EXIT ? nav.ask(Nav.PFHEUR, x, y, z, ax, ay, az, 20000, null) : nav.search(x, y, z, ax, ay, az, 96, null) || nav.expanded > 96; }
         finally { nav.stopAt = null; nav.effort = 1; towersOff = false; }
         boolean certainNo = !ok && nav.exhausted;
         if (ok && X_EXIT && witnessLearn) {
@@ -122,28 +130,31 @@ abstract class Moves extends BuildState {
                     if (g.in(px, yy, pz)) exitCells.add(g.idx(px, yy, pz));
                     if (k > 0 && g.in(nav.path[k * 3 - 3], yy, nav.path[k * 3 - 1])) exitCells.add(g.idx(nav.path[k * 3 - 3], yy, nav.path[k * 3 - 1]));
                 }
+                if (k > 0 && nav.move[k] == Nav.GAP) gapCells(nav.path, k, exitCells);
             }
-            exitValid = true;
+            exitValid = true; exitGen++;
             if (Builder.PARANOID) {
                 StringBuilder sb = new StringBuilder("(found at t" + ticks + ")");
-                for (int k = 0; k < Math.min(nav.length, 14); k++) sb.append(' ').append(k == 0 ? "" : "WJDPBdcMCSTGL".charAt(nav.move[k]) + ">").append(rel(nav.path[k * 3], nav.path[k * 3 + 1], nav.path[k * 3 + 2]));
+                for (int k = 0; k < Math.min(nav.length, 14); k++) sb.append(' ').append(k == 0 ? "" : "WJDPBdcMCSTGLHKXRG".charAt(nav.move[k]) + ">").append(rel(nav.path[k * 3], nav.path[k * 3 + 1], nav.path[k * 3 + 2]));
                 exitTrace = sb.toString();
             }
         }
         boolean plainOk = ok;
-        if (!ok) { trapSearches++; nav.effort = 4; try { ok = nav.search(x, y, z, ax, ay, az, 30000, this::scaffoldOk); } finally { nav.effort = 1; } certainNo = !ok && nav.exhausted; }
+        if (!ok) { trapSearches++; nav.effort = 4; try { ok = breaking ? nav.ask(Nav.PFHEUR, x, y, z, ax, ay, az, 30000, this::scaffoldOk) : nav.askLast(Nav.PFHEUR, x, y, z, ax, ay, az, 30000, this::scaffoldOk); } finally { nav.effort = 1; } certainNo = !ok && nav.exhausted; }
         if (Builder.PARANOID && !plainOk && ok && verbose && wayOutLogs++ < 400) {
             StringBuilder sb = new StringBuilder("wayOut from " + rel(x, y, z) + " only with scaffolding:");
-            for (int k = 0; k < Math.min(nav.length, 8); k++) sb.append(' ').append(k == 0 ? "" : "WJDPBdcMCSTGL".charAt(nav.move[k]) + ">").append(rel(nav.path[k * 3], nav.path[k * 3 + 1], nav.path[k * 3 + 2])).append("{").append(StateInfo.name(g.get(nav.path[k * 3], nav.path[k * 3 + 1], nav.path[k * 3 + 2])).replaceAll("\\[.*", "")).append(" on ").append(StateInfo.name(g.get(nav.path[k * 3], nav.path[k * 3 + 1] - 1, nav.path[k * 3 + 2])).replaceAll("\\[.*", "")).append(" h=").append(g.stand16(nav.path[k * 3], nav.path[k * 3 + 1], nav.path[k * 3 + 2])).append("}");
+            for (int k = 0; k < Math.min(nav.length, 8); k++) sb.append(' ').append(k == 0 ? "" : "WJDPBdcMCSTGLHKXRG".charAt(nav.move[k]) + ">").append(rel(nav.path[k * 3], nav.path[k * 3 + 1], nav.path[k * 3 + 2])).append("{").append(StateInfo.name(g.get(nav.path[k * 3], nav.path[k * 3 + 1], nav.path[k * 3 + 2])).replaceAll("\\[.*", "")).append(" on ").append(StateInfo.name(g.get(nav.path[k * 3], nav.path[k * 3 + 1] - 1, nav.path[k * 3 + 2])).replaceAll("\\[.*", "")).append(" h=").append(g.stand16(nav.path[k * 3], nav.path[k * 3 + 1], nav.path[k * 3 + 2])).append("}");
             sb.append("  <- ").append(String.valueOf((Object) StackWalker.getInstance().walk(st -> st.skip(1).limit(6).map(f -> f.getMethodName()).toList())));
             log(sb.toString());
         }
+        wayOutOver = false;
         if (!ok && breaking) {
             nav.mine = this::mineTicks;
             nav.effort = 20;
-            ok = nav.search(x, y, z, ax, ay, az, 60000, this::scaffoldOk);
+            ok = nav.askLast(Nav.PFHEUR, x, y, z, ax, ay, az, 60000, this::scaffoldOk);
             nav.effort = 1;
             certainNo = !ok && nav.exhausted;
+            if (ok && MINE_BUDGET && !depot) wayOutOver = !overBudget().isEmpty();
         }
         // (a search that ran out of budget has not shown that there is no way: only "every reachable place was looked
         // at and none is the way" counts as shut in)
@@ -164,7 +175,7 @@ abstract class Moves extends BuildState {
     boolean plainWayOut(int x, int y, int z) {
         trapChecks++;
         Site.Stock first = stock.get(0);
-        int ax = first.chestX, ay = g.oy, az = first.chestZ + 1;
+        int ax = standX(first), ay = standY(first), az = standZ(first);
         int[] path = java.util.Arrays.copyOf(nav.path, nav.length * 3);
         byte[] move = java.util.Arrays.copyOf(nav.move, nav.length);
         int len = nav.length, cost = nav.goalCost, sm = nav.scaffoldMoves, tm = nav.towerMoves;
@@ -179,11 +190,18 @@ abstract class Moves extends BuildState {
         // place it might stand to take a piece away - tens of thousands of times in a build; asked this way,
         // most of them are answered after a few steps.
         boolean remembered = cleaning && X_EXIT;
-        boolean join = remembered && exitValid && witnessUsable && !exitNodes.isEmpty();
-        nav.stopAt = join ? exitNodes : null;
+        // (safeAfterRemoval, THOUGHT_WAY: the places kept for the world-in-thought stand in for the remembered way)
+        boolean join = thoughtLearn ? !thoughtNodes.isEmpty() : remembered && exitValid && witnessUsable && !exitNodes.isEmpty();
+        nav.stopAt = join ? (thoughtLearn ? thoughtNodes : exitNodes) : null;
         boolean ok;
         try { ok = nav.search(x, y, z, ax, ay, az, 20000, null); }
         finally { nav.stopAt = null; towersOff = wasOff; nav.effort = 1; nav.mine = keep; }
+        if (ok && thoughtLearn) {
+            for (int k = 0; k < nav.length; k++) {
+                int px = nav.path[k * 3], py = nav.path[k * 3 + 1], pz = nav.path[k * 3 + 2];
+                if (g.in(px, py, pz)) thoughtNodes.add(g.idx(px, py, pz));
+            }
+        }
         if (remembered && ok && witnessLearn) {
             if (!join) { exitNodes.clear(); exitCells.clear(); } else exitJoined++;
             for (int k = 0; k < nav.length; k++) {
@@ -196,8 +214,9 @@ abstract class Moves extends BuildState {
                     if (g.in(px, yy, pz)) exitCells.add(g.idx(px, yy, pz));
                     if (k > 0 && g.in(nav.path[k * 3 - 3], yy, nav.path[k * 3 - 1])) exitCells.add(g.idx(nav.path[k * 3 - 3], yy, nav.path[k * 3 - 1]));
                 }
+                if (k > 0 && nav.move[k] == Nav.GAP) gapCells(nav.path, k, exitCells);
             }
-            exitValid = true;
+            exitValid = true; exitGen++;
         }
         System.arraycopy(path, 0, nav.path, 0, path.length);
         System.arraycopy(move, 0, nav.move, 0, move.length);
@@ -215,6 +234,13 @@ abstract class Moves extends BuildState {
     /** False while the world asked about has cells taken away in thought: a way found there may not exist. (A world with a
      *  block added in thought is fine: what avoids the block is there without it too.) */
     boolean witnessLearn = true;
+    /** On unless MCB_NO_THOUGHTWAY is set (simulator revision "thoughtway"): see safeAfterRemoval. */
+    static final boolean THOUGHT_WAY = System.getenv("MCB_NO_THOUGHTWAY") == null;
+    /** Places on ways out found with pieces gone in thought, the world they were found in, and whether plainWayOut is
+     *  being asked about that world just now. exitGen counts the changes of the remembered way (exitNodes). */
+    final it.unimi.dsi.fastutil.ints.IntOpenHashSet thoughtNodes = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+    long thoughtKey, exitGen;
+    boolean thoughtSet, thoughtLearn;
     long exitUnknown, exitJoined;
     long exitUnknownCount() { return exitUnknown; }
     long exitJoinedCount() { return exitJoined; }
@@ -236,7 +262,7 @@ abstract class Moves extends BuildState {
     int exitLevel(int x, int y, int z) {
         if (plainWayOut(x, y, z)) return 2;
         Site.Stock first = stock.get(0);
-        int ax = first.chestX, ay = g.oy, az = first.chestZ + 1;
+        int ax = standX(first), ay = standY(first), az = standZ(first);
         int[] path = java.util.Arrays.copyOf(nav.path, nav.length * 3);
         byte[] move = java.util.Arrays.copyOf(nav.move, nav.length);
         int len = nav.length, cost = nav.goalCost, sm = nav.scaffoldMoves, tm = nav.towerMoves;
@@ -272,7 +298,27 @@ abstract class Moves extends BuildState {
             for (int k = 0; k < goingAway.length && clear; k++) clear = !exitCells.contains(goingAway[k]) && !exitNodes.contains(goingAway[k] + layer);
             witnessUsable = clear;
             witnessLearn = false;
+            // THOUGHT_WAY: a way found in this world-in-thought is kept for as long as the same world is asked about
+            // (the same pieces gone, nothing really changed, the same rules, the same remembered way), and the next
+            // place asked from only has to reach a place on it - or on the remembered way, where that counts. The
+            // planner asks this for one candidate stand after another with the same pieces gone, side by side.
             boolean ok;
+            if (THOUGHT_WAY && cleaning && X_EXIT) {
+                boolean usable = clear && !exitNodes.isEmpty();
+                long key = worldEdits;
+                for (int k = 0; k < goingAway.length; k++) key = key * 0x9E3779B97F4A7C15L + goingAway[k];
+                key = key * 0x9E3779B97F4A7C15L + scaffold.size();
+                key = key * 0x9E3779B97F4A7C15L + nav.blockedEdges.size();
+                key = key * 0x9E3779B97F4A7C15L + ((relaxNext ? 1 : 0) | (desperate ? 2 : 0) | (noScaffoldNav ? 4 : 0) | (haveTower ? 8 : 0) | (haveScaffold ? 16 : 0) | (usable ? 32 : 0));
+                key = key * 0x9E3779B97F4A7C15L + (usable ? exitGen : 0L);
+                if (key != thoughtKey || !thoughtSet) {
+                    thoughtKey = key; thoughtSet = true;
+                    thoughtNodes.clear();
+                    if (usable) thoughtNodes.addAll(exitNodes);
+                }
+                thoughtLearn = true;
+                try { ok = plainWayOut(sx, ty, sz); } finally { thoughtLearn = false; witnessUsable = usableWas; witnessLearn = learnWas; }
+            } else
             try { ok = plainWayOut(sx, ty, sz); } finally { witnessUsable = usableWas; witnessLearn = learnWas; }
             if (!ok && TRACE && verbose && unsafeLogs++ < 40) log("unsafe: no plain way out from " + rel(sx, ty, sz) + " (asked " + rel(sx, sy, sz) + ") expanded=" + nav.expanded + " with " + goingAway.length + " cells gone from " + rel(g.xOf(goingAway[0]), g.yOf(goingAway[0]), g.zOf(goingAway[0])));
             return ok;
@@ -396,16 +442,50 @@ abstract class Moves extends BuildState {
         }
         boxedExpanded = nav.expanded;
         if (!ok && nav.expanded <= (X_UNSTICK ? 3 : 1) && !(cx() == x && cy() == y && cz() == z) && unstick()) {
+            nav.dropKept();   // (the world has changed)
             nav.startH = c.onGround() ? Math.max(0, Math.min(15, (int) Math.round((c.y() - cy()) * 16))) : -1;
             ok = nav.search(cx(), cy(), cz(), x, y, z, maxExpand, this::scaffoldOk);
         }
         return ok;
     }
 
-    java.util.HashMap<Item, int[]> spares;
+    java.util.HashMap<Integer, int[]> spares;
+
+    /** MINE_BUDGET (client sites; MCB_NO_MINEBUDGET turns it off): mineTicks lets each finished block of the build be
+     *  broken while its kind has something spare, but a way is planned in one go: a way down a built column broke six
+     *  blocks of a kind with two to spare (pillars). wayOut with breaking notes when its way breaks more of a kind than
+     *  is spare (wayOutOver), for Placing.selfWayDown. */
+    static final boolean MINE_BUDGET = System.getenv("MCB_NO_MINEBUDGET") == null;
+    public long selfDeclined;
+    /** (MINE_BUDGET) the last wayOut with breaking found only a way that breaks more of some kind than is spare */
+    boolean wayOutOver;
+
+    /** (MINE_BUDGET) the kinds of which the route in nav breaks more finished build blocks than are spare */
+    private java.util.HashSet<Integer> overBudget() {
+        java.util.HashMap<Integer, int[]> n = new java.util.HashMap<>();
+        java.util.HashSet<Integer> over = new java.util.HashSet<>();
+        for (int k = 1; k < nav.length; k++) {
+            if (nav.move[k] != Nav.MINE) continue;
+            int px = nav.path[k * 3 - 3], py = nav.path[k * 3 - 2], pz = nav.path[k * 3 - 1];
+            int x = nav.path[k * 3], y = nav.path[k * 3 + 1], z = nav.path[k * 3 + 2];
+            if (x == px && z == pz) {
+                int yy = g.stand16(px, py, pz) > 0 && !g.passable(px, py, pz) ? py : py - 1;
+                countBuilt(n, over, px, yy, pz);
+            } else for (int yy = y; yy <= y + 1; yy++) if (!g.passable(x, yy, z)) countBuilt(n, over, x, yy, z);
+        }
+        return over;
+    }
+
+    private void countBuilt(java.util.HashMap<Integer, int[]> n, java.util.HashSet<Integer> over, int x, int y, int z) {
+        if (!g.in(x, y, z)) return;
+        int w = g.get(x, y, z), tg = g.tgt[g.idx(x, y, z)];
+        if (w == 0 || tg == 0 || StateInfo.item[tg] != StateInfo.item[w]) return;
+        int it = StateInfo.item[w];
+        if (++n.computeIfAbsent(it, q -> new int[1])[0] > spare(it)) over.add(it);
+    }
 
     /** How many more blocks of this kind the bot may break (and replace from the reserve in the chests). */
-    int spare(Item it) {
+    int spare(int it) {
         if (spares == null) {
             spares = new java.util.HashMap<>();
             for (int i = 0; i < g.tgt.length; i++) {
@@ -419,7 +499,7 @@ abstract class Moves extends BuildState {
     }
 
     void spent(int state) {
-        if (spares == null) spare(Items.AIR);
+        if (spares == null) spare(ItemInfo.AIR);
         int[] v = spares.get(StateInfo.item[state]);
         if (v != null) v[0]--;
     }
@@ -440,7 +520,7 @@ abstract class Moves extends BuildState {
             if (!g.in(qx, qy, qz) || !bodyIn(qx, qy, qz)) continue;
             int st = g.get(qx, qy, qz);
             if (st == 0 || StateInfo.walkThrough[st] && StateInfo.doorEdges[st] == 0) continue;
-            boolean opens = StateInfo.handDoor[st] || (StateInfo.state[st].getBlock() instanceof net.minecraft.world.level.block.TrapDoorBlock tb && StateInfo.state[st].getBlock() != net.minecraft.world.level.block.Blocks.IRON_TRAPDOOR);
+            boolean opens = StateInfo.handDoor[st] || StateInfo.handTrapdoor[st];
             if (opens && toggle(qx, qy, qz)) {
                 settle();
                 nav.blockedEdges.clear();
@@ -511,8 +591,15 @@ abstract class Moves extends BuildState {
             }
         }
         if (boxedExpanded > 1) return false;   // (the rest is for a bot that cannot take a single step)
+        // NO_STAND part 2: from a place with footing, no push towards a side where there is none (level, one up, one down):
+        // that way lie a hopper's rim and the shaft behind it. A bot that already has no footing is pushed as before.
         for (int round = 0; round < 2; round++) {
             for (int d = 0; d < 4; d++) {
+                if (NO_STAND) {
+                    int px = cx(), py = cy(), pz = cz();
+                    if (g.in(px, py, pz) && g.stand16(px, py, pz) >= 0
+                        && g.stand16(px + DXH[d], py - 1, pz + DZH[d]) < 0 && g.stand16(px + DXH[d], py, pz + DZH[d]) < 0 && g.stand16(px + DXH[d], py + 1, pz + DZH[d]) < 0) continue;
+                }
                 c.look(yawTo(DXH[d], DZH[d]), 0);
                 for (int n = 0; n < 10; n++) { c.keys(true, false, false, false, round == 1 || n > 3, false, false); tick(); }
                 c.releaseKeys();
@@ -532,6 +619,12 @@ abstract class Moves extends BuildState {
     }
 
     /** Set for a search that may break blocks even when the chests cannot make them good (better one hole than a bot shut in for good). */
+    /** On unless MCB_NO_LASTBREAK is set (simulator revision "lastbreak"): an enclosed bot whose last-resort search has
+     *  failed makes one more in which a block may be broken whatever comes off with it - a torch on a wall is one
+     *  cell, a bot that never moves again is the rest of the build. */
+    static final boolean LAST_BREAK = System.getenv("MCB_NO_LASTBREAK") == null;
+    boolean reckless;
+    long recklessWays;
     boolean desperate;
     /** (With `desperate`.) The bot is enclosed: see enclosed(). */
     boolean pocket;
@@ -546,11 +639,14 @@ abstract class Moves extends BuildState {
 
     int mineTicks(int x, int y, int z) {
         if (!g.in(x, y, z) || y < g.oy) return -1;   // (never the ground the site stands on)
+        if (!mayBreak(x, y, z)) return -1;           // (Rules.ownBlocksOnly: nothing outside the box but the bot's own blocks)
         int w = g.get(x, y, z);
         if (w == 0) return 0;
+        // (multibot) a partner's finished work or temporary blocks are not dug through, unless there is no other way
+        if (mine != null && !desperate) { int i = g.idx(x, y, z); if ((g.tgt[i] != 0 && !mine.test(i)) || (teamTemp != null && teamTemp.test(i))) return -1; }
         if (StateInfo.gravity[g.get(x, y + 1, z)]) return -1;
         // (broken ice leaves water behind, and water runs)
-        if (StateInfo.state[w].getBlock() == net.minecraft.world.level.block.Blocks.ICE) return -1;
+        if (StateInfo.ice[w]) return -1;
         // what is broken is gone (nothing drops): only as many as the chests can make good
         if (!desperate && spare(StateInfo.item[w]) <= 0) return -1;
         // nothing may hang on it or stand on it that would come off with it
@@ -561,14 +657,31 @@ abstract class Moves extends BuildState {
                 // carpet beside a wall lies on the floor, not on the wall. (A bot that has put an iron door into the
                 // one doorway of a carpeted room stood there to the end, with thousands of temporary blocks left
                 // standing outside.)
-                if (!(desperate && pocket) || !oracle.survivesWithout(new net.minecraft.core.BlockPos(x + DX[d], y + DY[d], z + DZ[d]), new net.minecraft.core.BlockPos(x, y, z))) return -1;
+                if (!(desperate && pocket) || !(reckless || oracle.survivesWithout(x + DX[d], y + DY[d], z + DZ[d], x, y, z))) return -1;
             }
         }
-        if (z < g.oz - 2 && StateInfo.state[w].getBlock() instanceof net.minecraft.world.level.block.ChestBlock) return -1;
+        if (z < g.oz - 2 && StateInfo.chest[w]) return -1;
         int t = breakTicks(w);
         // (obsidian takes four minutes by hand: only to get out of somewhere there is no other way out of)
-        return t < 0 || t > (desperate ? 6000 : 1500) ? -1 : t;
+        if (t < 0 || t > (desperate ? 6000 : 1500)) return -1;
+        // DEAR_BREAK (candidate "dearbreak"): the last-resort searches may break anything; a finished block of the build
+        // whose kind has nothing spare left (it could only be put back from what other cells still need) counts as the
+        // breaking of many - a way through what there is plenty of, or through more of it, is taken first. Not on the
+        // way to the foot of a scaffolding tower: that brings the whole column down, worth a wall block or two.
+        if (DEAR_BREAK && desperate && !forTower) {
+            int tg = g.tgt[g.idx(x, y, z)];
+            if (tg != 0 && StateInfo.item[tg] == StateInfo.item[w] && spare(StateInfo.item[w]) <= 0) return t + DEAR_BREAK_COST;
+        }
+        return t;
     }
+
+    /** DEAR_BREAK (revision "dearbreak" = candidates reuse + dearbreak, taken 2026-11-20 on the owner's direction; off with MCB_NO_DEARBREAK). */
+    static final boolean DEAR_BREAK = System.getenv("MCB_NO_DEARBREAK") == null;
+    static final int DEAR_BREAK_COST = 4000;
+    /** DEAR_BREAK: set while tunnelTo heads for the foot of a scaffolding tower (breakTowerBlock). */
+    boolean forTower;
+    /** REUSE_OPENING: the other half of the revision "dearbreak" (same gate: off with MCB_NO_DEARBREAK). */
+    static final boolean REUSE_OPENING = DEAR_BREAK;
 
     boolean route(int x, int y, int z, int maxExpand) {
         int here = g.in(cx(), cy(), cz()) ? g.idx(cx(), cy(), cz()) : -1;
@@ -580,7 +693,7 @@ abstract class Moves extends BuildState {
             // last resort: break out through the build itself (not while mending what was broken out)
             nav.mine = this::mineTicks;
             boolean ok = search(x, y, z, maxExpand);
-            if (!ok) { pocket = enclosed(); desperate = true; ok = search(x, y, z, maxExpand); desperate = false; if (ok && pocket) pocketWays++; pocket = false; }
+            if (!ok) { pocket = enclosed(); desperate = true; ok = search(x, y, z, maxExpand); if (!ok && pocket && Moves.LAST_BREAK) { reckless = true; try { ok = search(x, y, z, maxExpand); } finally { reckless = false; } if (ok) recklessWays++; } desperate = false; if (ok && pocket) pocketWays++; pocket = false; }
             nav.mine = null;
             if (ok) return true;
         }
@@ -588,10 +701,107 @@ abstract class Moves extends BuildState {
         return false;
     }
 
+    /**
+     * route() for a column or hung-block candidate of the stance planner (steps 3 and 4). Unless MCB_NO_PLANKEEP: the
+     * questions of one plan all start from the bot's cell in the same world, so the first one's search is kept
+     * (Nav.searchKept; one for each of the two rule sets, loose-block columns only or not) and each later candidate
+     * is first put to it, continued. "Not reached" is the answer no. "Reached" is only a sign that there may be a
+     * route: the search from zero is asked, as before - so the planner's answers and routes are those of route(),
+     * except where the continued search says no and the search from zero would have found a way.
+     * Left to route(): a bot that may break out (the search then differs from try to try) and one that can hardly
+     * move (the special cases of search()).
+     */
+    boolean routePlan(int x, int y, int z, int maxExpand) {
+        if (!Nav.PLAN_KEEP || ((shutIn >= 3 || forceMine) && !mendOnly) || (cleaning && forceMine)) return route(x, y, z, maxExpand);
+        int here = g.in(cx(), cy(), cz()) ? g.idx(cx(), cy(), cz()) : -1;
+        if (here != unreachableFrom || placed - unreachableAt > 30) { unreachable.clear(); unreachableFrom = here; unreachableAt = placed; }
+        int goal = g.idx(x, y, z);
+        if (unreachable.contains(goal)) return false;
+        if (!c.onGround()) settle();
+        nav.startH = c.onGround() ? Math.max(0, Math.min(15, (int) Math.round((c.y() - cy()) * 16))) : -1;
+        nav.towersOn = haveTower && !towersOff && !noScaffoldNav;
+        // The key: the plan, the start cell and the rules. The world must be the same too, and there is no cheap
+        // test of that here; it holds because a plan only changes the world in thought and puts every block back
+        // before it asks for a route, a new plan is a new key (plans), and the one thing that really changes the
+        // world between two questions of a plan - route() getting the bot unstuck - drops the kept searches.
+        long key = plans;
+        for (int v : new int[] {here, towersOff ? 1 : 0, nav.startH, noScaffoldNav ? 1 : 0, haveTower ? 1 : 0, haveScaffold ? 1 : 0, nav.towersOn ? 1 : 0, relaxNext ? 1 : 0, nav.scaffoldPenalty, nav.towerPenalty, nav.effort}) key = key * 1000003L + v;
+        boolean ok = nav.searchKept(towersOff ? 1 : 0, key, cx(), cy(), cz(), x, y, z, maxExpand, this::scaffoldOk);
+        if (ok && nav.keptWasResumed) return route(x, y, z, maxExpand);
+        if (!ok && nav.expanded <= 400) { nav.dropKept(); return route(x, y, z, maxExpand); }
+        boxedExpanded = nav.expanded;
+        if (!ok) unreachable.add(goal);
+        return ok;
+    }
+
+    static final boolean ROPE_KEEP = System.getenv("MCB_NO_ROPEKEEP") == null;
+    static final int ROPE_KEEP_D = Integer.parseInt(System.getenv().getOrDefault("MCB_ROPEKEEP_D", "4")), ROPE_KEEP_MAX = Integer.parseInt(System.getenv().getOrDefault("MCB_ROPEKEEP_MAX", "32"));
+    public long ropeKept;
+    static final boolean EG_KEEP = System.getenv("MCB_EG_KEEP") != null;
+    static final boolean KEEP_NEAR = Sw.env("MCB_KEEP2") != null;
+    /** KEEP_NEAR: the bot also walks back for its rope (ROPE_FAR does not leave it standing) - MCB_KEEP2_BACK=1. A kept
+     *  rope left behind is a whole way for the clean-up to climb for (bc49ece0: 1,983 pieces orphaned without it). */
+    static final boolean KEEP_BACK = Sw.env("MCB_KEEP2_BACK") != null;
+    static final int KEEP_NEAR_D = Integer.parseInt(System.getenv().getOrDefault("MCB_KEEP2_D", "4"));
+    static final int KEEP_MAX = Integer.parseInt(System.getenv().getOrDefault("MCB_KEEP_MAX", "160"));
+
+    static final boolean ROPE_STAY = Sw.env("MCB_ROPESTAY") != null;
+    static final int ROPE_STAY_N = Integer.parseInt(System.getenv().getOrDefault("MCB_ROPESTAY_N", "6000"));
+    public long ropeStays, ropeStayLow, ropeStayNewCol, ropeSeals;
+    static final boolean ROPE_SEAL = ROPE_STAY && Sw.env("MCB_ROPESEAL") != null;
+    /** Is cell i the stand on top of a piece of the rope, or the head room above it? */
+    boolean onRopeTop(int i) {
+        int x = g.xOf(i), y = g.yOf(i), z = g.zOf(i);
+        for (int[] e : rope) if (e[4] == x && e[6] == z && (e[5] == y || e[5] + 1 == y)) return true;
+        return false;
+    }
+    /** ROPE_STAY works with a finite supply only (client sites, the capped depot) unless MCB_ROPESTAY_DEPOT=1 (on dev130 it
+     *  gained nothing and lost efc7fd3c) */
+    static final boolean ROPE_STAY_DEPOT = System.getenv("MCB_ROPESTAY_DEPOT") != null;
+    static final boolean ROPE_STAY_NEWCOL = ROPE_STAY && !"off".equals(System.getenv("MCB_ROPESTAY_NEWCOL"));
+    // (the new-column guard also stops KEEP_NEAR; MCB_ROPESTAY_NEWCOLKN=off lets KEEP_NEAR keep its own rule: that ends
+    // 6928df7b's (shap20 floating lattice) climb of ~36 blocks per cell, but on capped 08db1867 doubled the orphaned
+    // rope and the ticks (median 304k -> 559k, 5 draws), and 6928df7b fails either way)
+    static final boolean ROPE_STAY_NEWCOLKN = ROPE_STAY_NEWCOL && !"off".equals(System.getenv("MCB_ROPESTAY_NEWCOLKN"));
+    static final int ROPE_STAY_DOWN = Integer.parseInt(System.getenv().getOrDefault("MCB_ROPESTAY_DOWN", "1000"));
+    static final int ROPE_STAY_BACK_N = Integer.parseInt(System.getenv().getOrDefault("MCB_ROPESTAY_BACKN", "20000"));
+    /** ROPE_STAY: with fewer loose blocks than this carried (finite supply), the rope comes down as before. */
+    static final int ROPE_STAY_MAX = Integer.parseInt(System.getenv().getOrDefault("MCB_ROPESTAY_MAX", "96"));
+    /** ROPE_STAY: only while the bot and the stance are at most this far above the rope's top (else the walk back is a drop into a pit) */
+    static final int ROPE_STAY_DY = Integer.parseInt(System.getenv().getOrDefault("MCB_ROPESTAY_DY", "1000"));
+    static final int ROPE_STAY_MIN = Integer.parseInt(System.getenv().getOrDefault("MCB_ROPESTAY_MIN", "24"));
+    int looseCarriedForStay() { return depot && !pickupMode() ? Integer.MAX_VALUE : count(scaffoldItem); }
+    /** A way from here to (x,y,z) with no temporary block put up (no pillar, bridge or new column). */
+    /** ROPE_STAY_BACK (default on; MCB_ROPESTAY_BACK=off): the rope is kept only if from the stance a plain way leads back to its top */
+    static final boolean ROPE_STAY_BACK = ROPE_STAY && !"off".equals(System.getenv("MCB_ROPESTAY_BACK"));
+    public long ropeStayNoBack;
+    boolean plainWayFrom(int sx, int sy, int sz, int x, int y, int z) {
+        boolean on = nav.towersOn;
+        var mineWas = nav.mine;
+        nav.towersOn = false; nav.mine = null;
+        nav.startH = 0;
+        try { boolean ok = nav.search(sx, sy, sz, x, y, z, ROPE_STAY_N, null); if (!ok) ropeStayNoBack++; return ok; }
+        finally { nav.towersOn = on; nav.mine = mineWas; }
+    }
+    boolean plainWay(int x, int y, int z) { return plainWay(x, y, z, Integer.MIN_VALUE); }
+    /** ... and never lower than minY on the way (the rope stays the way down only while the bot stays above its top) */
+    boolean plainWay(int x, int y, int z, int minY) {
+        boolean on = nav.towersOn;
+        var mineWas = nav.mine;
+        nav.towersOn = false; nav.mine = null;
+        nav.startH = c.onGround() ? Math.max(0, Math.min(15, (int) Math.round((c.y() - cy()) * 16))) : -1;
+        try {
+            if (!nav.search(cx(), cy(), cz(), x, y, z, ROPE_STAY_N, null)) return false;
+            for (int k = 0; k < nav.length; k++) if (nav.path[3 * k + 1] < minY) { ropeStayLow++; return false; }
+            return true;
+        } finally { nav.towersOn = on; nav.mine = mineWas; }
+    }
+
     boolean goTo(Stance st) {
         endLean();
         int gy = st.cap ? st.y - 1 : st.y;   // with a cap: first to the top of the scaffolding column
         if (st.cap && cx() == st.x && cy() == st.y && cz() == st.z && c.onGround() && scaffold.contains(g.idx(st.x, st.y - 1, st.z)) && !g.isTower(st.x, st.y - 1, st.z)) gy = st.y;
+        boolean plainOnly = false;   // (ROPE_STAY: the rope was kept for a plain way - the way taken must be that one)
         if (!(cx() == st.x && cy() == gy && cz() == st.z && c.onGround())) {
             sweepHere();   // first everything that can be done from where the bot already stands
             if (!rope.isEmpty()) {
@@ -599,10 +809,37 @@ abstract class Moves extends BuildState {
                 // (hopping from pillar to pillar leaves pieces behind that are hard to get back to).
                 int[] top = rope.get(rope.size() - 1);
                 boolean keep = !st.cap && top[0] == Nav.PILLAR && st.x == top[4] && st.z == top[6] && st.y > top[5] && cx() == top[4] && cz() == top[6];
-                if (!keep) undoRope();
+                // ROPE_KEEP (client sites; MCB_NO_ROPEKEEP): the next stance is close by at about the height of the rope's
+                // end, where the bot stands: the rope stays and the way goes on from its end (across, not down and up again)
+                // (EG_KEEP, endgame experiment, MCB_EG_KEEP: the same on depot sites, in the passes over put-off cells after the main programme)
+                if (!keep && ROPE_KEEP && (!depot || (EG_KEEP && mainDone && !cleaning)) && !st.cap && Math.abs(cx() - top[4]) + Math.abs(cz() - top[6]) <= 2 && cy() == top[5] && c.onGround()
+                        && st.y >= top[5] - 1 && Math.abs(st.x - top[4]) + Math.abs(st.z - top[6]) <= ROPE_KEEP_D
+                        && rope.size() < ROPE_KEEP_MAX && count(scaffoldItem) >= 8 + Math.abs(st.x - top[4]) + Math.abs(st.z - top[6])) { keep = true; ropeKept++; }
+                // KEEP_NEAR (frugal experiment; on with MCB_KEEP2=1, finite supply only - PICKUP's pickupMode): the next stance
+                // is close to where the bot stands now (on its own way or on the build) and not below it: the rope stays and
+                // the way goes on from here - a block or two of pillar or bridge from where it is, instead of taking the
+                // whole way down and putting a new one up beside it (on bc49ece0 a 16+ block pillar served ~5 cells each)
+                // (ROPE_STAY: no rope is kept by ROPE_STAY under a new column somewhere else - its bridge out would hang over the drop, and
+                // taking it down drops the bot to the ground with the older pillar still standing, orphaned)
+                boolean newCol = ROPE_STAY_NEWCOL && st.column > 0 && st.moss && !(st.x == top[4] && st.z == top[6]);
+                if (newCol) ropeStayNewCol++;
+                if (!keep && !(newCol && ROPE_STAY_NEWCOLKN) && KEEP_NEAR && pickupMode() && !st.cap && c.onGround() && st.y >= cy() - 1
+                        && Math.max(Math.abs(st.x - cx()), Math.abs(st.z - cz())) <= KEEP_NEAR_D && rope.size() < KEEP_MAX
+                        && count(scaffoldItem) >= 8 + Math.abs(st.x - cx()) + Math.abs(st.z - cz()) + Math.max(0, st.y - cy())) { keep = true; keepUsed++; }
+                // ROPE_STAY (climb experiment; MCB_ROPESTAY): the next stance can be walked to from here without a single
+                // temporary block (across the top of the build, dropping where need be): the rope stays standing as the
+                // way down for later, instead of the bot walking back, taking it down to the ground and pillaring up
+                // again for the stance (08db1867, 5753c5a2: pillar + undo were ~60 % of all ticks).
+                if (!keep && !keepRope && !newCol && ROPE_STAY && (finiteSupply() || ROPE_STAY_DEPOT) && !cleaning && !mainDone && c.onGround() && rope.size() < ROPE_STAY_MAX
+                        && (looseCarriedForStay() >= ROPE_STAY_MIN) && gy <= top[5] + ROPE_STAY_DY && cy() <= top[5] + ROPE_STAY_DY
+                        && plainWay(st.x, gy, st.z, top[5] - ROPE_STAY_DOWN)
+                        && (!ROPE_STAY_BACK || plainWayFrom(st.x, gy, st.z, top[4], top[5], top[6]))) { keep = true; ropeStays++; plainOnly = true; }
+                if (!keep && !keepRope) { churnUndo(top, st); undoRope(); }
             }
             towersOff = st.moss;
             nav.extraEffort = st.column * 400;
+            boolean nsnWas = noScaffoldNav;
+            if (plainOnly) noScaffoldNav = true;
             try {
             if (!route(st.x, gy, st.z, 20000)) return false;
             // do not set out on a climb without the blocks for it
@@ -613,11 +850,18 @@ abstract class Moves extends BuildState {
             }
             if (!restocking) {
                 boolean oneWay = false;
-                for (int k = 1; k < nav.length && !oneWay; k++) oneWay = nav.move[k] == Nav.DROP || ((nav.move[k] == Nav.WALK || nav.move[k] == Nav.LADDER) && nav.path[k * 3 + 1] < nav.path[k * 3 - 2]);
-                if (oneWay && !wayOut(st.x, gy, st.z, acceptTraps)) { trapsAvoided++; return false; }
+                for (int k = 1; k < nav.length && !oneWay; k++) oneWay = nav.move[k] == Nav.DROP || nav.move[k] == Nav.SLIDE || nav.move[k] == Nav.GAP || ((nav.move[k] == Nav.WALK || nav.move[k] == Nav.LADDER) && nav.path[k * 3 + 1] < nav.path[k * 3 - 2]);
+                boolean viaGap = false;
+                for (int k = 1; k < nav.length && !viaGap; k++) viaGap = nav.move[k] == Nav.GAP;
+                exitNoGap = viaGap;
+                boolean out;
+                try { out = !oneWay || wayOut(st.x, gy, st.z, acceptTraps); } finally { exitNoGap = false; }
+                if (!out) { trapsAvoided++; if (viaGap) Plan.exitRefused++; return false; }
             }
-            if (!travel()) return false;
-            } finally { towersOff = false; nav.extraEffort = 0; }
+            arriveLoose = Placing.OM_NOSETTLE && st.lean < 0 && !st.cap;
+            try { if (!travel()) return false; } finally { arriveLoose = false; }
+            } finally { towersOff = false; nav.extraEffort = 0; noScaffoldNav = nsnWas; }
+            if (omStopped) return true;   // (OM_STOP: the cell this was for is in already)
         }
         if (st.cap && cy() == st.y - 1) {
             // the loose block on top of the column
@@ -626,11 +870,16 @@ abstract class Moves extends BuildState {
             rope.add(new int[] {Nav.PILLAR, st.x, st.y - 1, st.z, st.x, st.y, st.z, g.idx(st.x, st.y - 1, st.z)});
         }
         if (st.lean >= 0) {
-            if (wantHeld != null && !hold(wantHeld)) return false;   // while there is still a free hand for the inventory
+            if (wantHeld != ItemInfo.NONE && !hold(wantHeld)) return false;   // while there is still a free hand for the inventory
             return lean(st.x, st.y, st.z, st.lean);
         }
         return true;
     }
+
+    /** OM_STOP: the route of goTo ended early, the goal cell (omGoal) placed on the way; OM_NOSETTLE: goTo's stand is
+     *  one for clicking from where the bot comes to rest (no lean, no cap). */
+    boolean omStopped, arriveLoose;
+    int omGoal = -1;
 
     boolean restockWorthwhile() {
         for (Site.Stock st : stock) if (st.count > 0 && ((st.item == scaffoldItem && nav.scaffoldMoves > 0 && count(scaffoldItem) < nav.scaffoldMoves + 4) || (st.item == towerItem && nav.towerMoves > count(towerItem)))) return true;
@@ -686,17 +935,33 @@ abstract class Moves extends BuildState {
     }
 
     /** Executes the route last found by nav. */
+    /** Profile: ticks in travel by the kind of the step under way (Nav move codes, "WJDPBdcMCSTGLHg"), and the routes'
+     *  total. */
+    public final long[] moveTicks = new long[18], moveCount = new long[18];
+    public long travels, travelTicks;
+    private int curMove = -1;
+    private long curMoveT;
+    void noteMove(int m) {
+        if (curMove >= 0 && curMove < 18) moveTicks[curMove] += ticks - curMoveT;
+        curMove = m; curMoveT = ticks;
+        if (m >= 0 && m < 18) moveCount[m]++;
+    }
+
     boolean travel() {
         String old = enter("travel");
         try {
             tStep = -1;
-            boolean ok = travelImpl();
+            long t0 = ticks;
+            noteMove(16);
+            boolean ok;
+            int[] rk = routeKind();
+            try { ok = travelImpl(); } finally { noteMove(-1); travelTicks += ticks - t0; travels++; if (rk != null) { routeK[rk[0]]++; routeKT[rk[0]] += ticks - t0; routeKP[rk[0]] += rk[1]; } }
             if (!ok && tStep >= 1 && tPath != null && tStep * 3 + 2 < tPath.length) {
                 // a step with a loose block (or through one, or breaking something) that did not work from here: not
                 // offered again, or the same route comes up for ever (walking steps see to that themselves)
                 byte m = tMove[tStep];
                 boolean loose = (m == Nav.BRIDGE || m == Nav.PILLAR) && count(scaffoldItem) > 0;
-                if (loose || m == Nav.MINE || m == Nav.CLEAR || m == Nav.DIG) {
+                if (loose || m == Nav.WING || m == Nav.STILT || m == Nav.MINE || m == Nav.CLEAR || m == Nav.DIG) {
                     int a = tStep * 3 - 3, b = tStep * 3;
                     if (g.in(tPath[a], tPath[a + 1], tPath[a + 2]) && g.in(tPath[b], tPath[b + 1], tPath[b + 2])) {
                         // (the second time: once can be a slip)
@@ -709,11 +974,46 @@ abstract class Moves extends BuildState {
         } finally { activity = old; }
     }
 
+    /** (bridging experiment, instrument) routes with 2+ new tower pieces, by kind: 0 = straight up (no descent first),
+     *  1 = valley (goes down 2+ first and ends no lower than 2 under the start), 2 = down and up to a lower end. */
+    public final long[] routeK = new long[3], routeKT = new long[3], routeKP = new long[3];
+    int[] routeKind() {
+        int n = nav.length;
+        if (n < 2) return null;
+        int sy = nav.path[1], ey = nav.path[(n - 1) * 3 + 1], minY = sy, towers = 0, firstTower = -1;
+        for (int k = 1; k < n; k++) {
+            if (nav.move[k] == Nav.TOWER || nav.move[k] == Nav.WING || nav.move[k] == Nav.STILT) { towers++; if (firstTower < 0) firstTower = k; }
+            if (firstTower < 0) minY = Math.min(minY, nav.path[k * 3 + 1]);
+        }
+        if (towers < 2) return null;
+        int kind = sy - minY < 2 ? 0 : ey >= sy - 2 ? 1 : 2;
+        return new int[] {kind, towers};
+    }
+
     final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap looseFails = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
     final it.unimi.dsi.fastutil.longs.LongOpenHashSet looseBlocked = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     private int[] tPath;
     private byte[] tMove;
     private int tStep;
+
+    static final boolean MINE_FIX = Sw.env("MCB_MINEFIX") != null;
+    static final boolean CLIMB_SWEEP = Sw.env("MCB_CLIMBSWEEP") != null;
+    /** CLIMB_SWEEP acts with a finite supply only unless MCB_CLIMBSWEEP_DEPOT=1 (dev130: 1.7 % fewer ticks, but efc7fd3c lost at one site) */
+    static final boolean CLIMB_SWEEP_DEPOT = System.getenv("MCB_CLIMBSWEEP_DEPOT") != null;
+    public long climbSwept, climbSweeps;
+    /** Cells a sweep must leave alone (the rest of the way being climbed). */
+    final IntOpenHashSet sweepAvoid = new IntOpenHashSet();
+    boolean climbSweeping;
+    void climbSweepAt(int[] path, int i, int n) {
+        sweepAvoid.clear();
+        for (int k = i; k < n; k++) for (int dy = -1; dy <= 2; dy++) { int px = path[k * 3], py = path[k * 3 + 1] + dy, pz = path[k * 3 + 2]; if (g.in(px, py, pz)) sweepAvoid.add(g.idx(px, py, pz)); }
+        for (int yy = g.y0; yy < g.y0 + g.ny; yy++) if (g.in(cx(), yy, cz())) sweepAvoid.add(g.idx(cx(), yy, cz()));
+        long p0 = placed - scaffoldPlaced;
+        climbSweeping = true;
+        try { climbSweep(); } finally { climbSweeping = false; sweepAvoid.clear(); }
+        climbSweeps++; climbSwept += (placed - scaffoldPlaced) - p0;
+    }
+    void climbSweep() { }   // (Builder)
 
     boolean travelImpl() {
         int n = nav.length;
@@ -722,26 +1022,36 @@ abstract class Moves extends BuildState {
         byte[] move = java.util.Arrays.copyOf(nav.move, n);
         if (TRACE && verbose) {
             StringBuilder sb = new StringBuilder("route:");
-            for (int k = 0; k < n; k++) sb.append(' ').append(k == 0 ? "" : "WJDPBdcMCSTGL".charAt(move[k]) + ">").append(rel(path[k * 3], path[k * 3 + 1], path[k * 3 + 2]));
+            for (int k = 0; k < n; k++) sb.append(' ').append(k == 0 ? "" : "WJDPBdcMCSTGLHKXRG".charAt(move[k]) + ">").append(rel(path[k * 3], path[k * 3 + 1], path[k * 3 + 2]));
             sb.append("  <- ").append(String.valueOf((Object) StackWalker.getInstance().walk(st -> st.skip(2).limit(5).map(f -> f.getMethodName()).toList())));
             log(sb.toString());
         }
         int i = 1;
         routesTravelled++; routeSteps += n - 1;
+        for (int k = 1; k < n; k++) if (move[k] == Nav.GAP) { Gap.planned++; }
+        if (GAP_PROBE && !nav.gapOn) gapProbe(path, move, n);
         tPath = path; tMove = move;
         while (i < n) {
             byte m = move[i];
             tStep = i;
+            noteMove(m);
             if (m == Nav.PILLAR) {
                 int x = path[i * 3], y = path[i * 3 + 1] - 1, z = path[i * 3 + 2];
                 boolean pOk = pillar(x, y, z);
                 if (pOk) rope.add(new int[] {Nav.PILLAR, x, y, z, x, y + 1, z, g.idx(x, y, z)});
+                // CLIMB_SWEEP (climb experiment): on each level of the climb, what can be placed from there goes now
+                if (pOk && CLIMB_SWEEP && !restocking && (finiteSupply() || CLIMB_SWEEP_DEPOT)) climbSweepAt(path, i, n);
+                if (!pOk && STALE_CHECK && !depot && count(scaffoldItem) == 0) checkScaffold();
                 if (!pOk) return fail("pillar at " + rel(x, y, z) + " have=" + count(scaffoldItem) + " cell=" + StateInfo.name(g.get(x, y, z)) + " below=" + StateInfo.name(g.get(x, y - 1, z)));
                 i++;
             } else if (m == Nav.BRIDGE) {
                 boolean bOk = bridge(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3], path[i * 3 + 2]);
                 if (bOk) rope.add(new int[] {Nav.BRIDGE, path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3], path[i * 3 + 1], path[i * 3 + 2], g.idx(path[i * 3], path[i * 3 + 1] - 1, path[i * 3 + 2])});
                 if (!bOk) return fail("bridge from " + rel(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2]) + " to " + rel(path[i * 3], path[i * 3 + 1], path[i * 3 + 2]) + " on=" + StateInfo.name(g.get(path[(i - 1) * 3], path[(i - 1) * 3 + 1] - 1, path[(i - 1) * 3 + 2])));
+                i++;
+            } else if (m == Nav.TBRIDGE) {
+                if (!tbridge(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3], path[i * 3 + 1] - 1, path[i * 3 + 2]))
+                    return fail("target bridge from " + rel(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2]) + " to " + rel(path[i * 3], path[i * 3 + 1], path[i * 3 + 2]) + " cell=" + StateInfo.name(g.get(path[i * 3], path[i * 3 + 1] - 1, path[i * 3 + 2])) + " want=" + StateInfo.name(g.tgt[g.idx(path[i * 3], path[i * 3 + 1] - 1, path[i * 3 + 2])]));
                 i++;
             } else if (m == Nav.CLEAR) {
                 int x = path[i * 3], y = path[i * 3 + 1], z = path[i * 3 + 2];
@@ -759,7 +1069,9 @@ abstract class Moves extends BuildState {
             } else if (m == Nav.MINE && path[i * 3] == path[i * 3 - 3] && path[i * 3 + 2] == path[i * 3 - 1]) {
                 // straight down: break the block underfoot and fall
                 int x = path[i * 3 - 3], y = path[i * 3 - 2], z = path[i * 3 - 1];
-                if (g.stand16(x, y, z) > 0 && !g.passable(x, y, z)) y++;   // standing on something low in the own cell: that is what goes (on a post below: the post)
+                if (g.stand16(x, y, z) > 0 && (!g.passable(x, y, z) || (MINE_FIX && g.get(x, y, z) != 0))) y++;   // standing on something low in the own cell: that is what goes (on a post below: the post)
+                // (MINE_FIX, climb experiment: also when that something is passable - scaffolding in the own cell - else the
+                // block below, air, is "mined" and the bot stays put: livelock seen on a35bd500 for 160k ticks)
                 int w = g.get(x, y - 1, z);
                 if (!centre(x, y - (g.stand16(x, y - 1, z) > 0 ? 1 : 0), z)) return fail("centre before mining down at " + rel(x, y, z));
                 int onTop = g.get(x, y, z);
@@ -801,11 +1113,17 @@ abstract class Moves extends BuildState {
                 while (j < n && (move[j] == Nav.CLIMB || move[j] == Nav.TOWER) && path[j * 3] == x && path[j * 3 + 2] == z) j++;
                 int toY = path[(j - 1) * 3 + 1];
                 if (cleaning) { behindX = x; behindZ = z; stepOff = true; }
-                long had = nTowerBlocks;
+                long had = nTowerBlocks, mvT0 = ticks;
                 boolean tOk = tower(x, path[(i - 1) * 3 + 1], z, toY);
+                if (MVLOG && tOk) { int nT = 0, nC = 0; for (int k = i; k < j; k++) if (move[k] == Nav.TOWER) nT++; else nC++; System.out.println("MVT " + nT + " " + nC + " " + (nTowerBlocks - had) + " " + (ticks - mvT0)); }
                 if (nTowerBlocks > had) roped += ropeIn(x, z, toY);
+                if (!tOk && STALE_CHECK && !depot && count(towerItem) == 0) checkScaffold();
                 if (!tOk) return fail("tower at " + rel(x, toY, z) + " from y=" + (path[(i - 1) * 3 + 1] - g.oy) + " have=" + count(towerItem) + " pos=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz));
                 i = j;
+            } else if (m == Nav.WING || m == Nav.STILT) {
+                if (m == Nav.STILT && !stilt(path[i * 3 - 3], path[i * 3 - 2], path[i * 3 - 1])) return fail("stilt");
+                if (!wing(path[i * 3 - 3], path[i * 3 - 2], path[i * 3 - 1], path[i * 3], path[i * 3 + 2])) return fail("walkway piece");
+                i++;
             } else if (m == Nav.DESCEND) {
                 int x = path[i * 3], z = path[i * 3 + 2];
                 int j = i;
@@ -813,7 +1131,11 @@ abstract class Moves extends BuildState {
                 int toY = path[(j - 1) * 3 + 1];
                 String old = enter("tower");
                 boolean dOk;
-                try { dOk = centre(x, path[(i - 1) * 3 + 1], z) && middle(x, z) && descend(x, toY, z); } finally { activity = old; }
+                descendLevels += Math.max(0, path[(i - 1) * 3 + 1] - toY);
+                try {
+                    dOk = centre(x, path[(i - 1) * 3 + 1], z) && middle(x, z);
+                    if (dOk) dOk = rideOk(x, toY, z) ? ride(x, toY, z) : descend(x, toY, z);
+                } finally { activity = old; }
                 if (!dOk) return fail("sink at " + rel(x, toY, z) + " pos=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz));
                 i = j;
             } else if (m == Nav.LADDER) {
@@ -836,6 +1158,23 @@ abstract class Moves extends BuildState {
                     return fail("door between " + rel(path[i * 3 - 3], path[i * 3 - 2], path[i * 3 - 1]) + " and " + rel(path[i * 3], path[i * 3 + 1], path[i * 3 + 2]));
                 }
                 i++;
+            } else if (m == Nav.SLIDE) {
+                one[0] = path[i * 3]; one[1] = path[i * 3 + 1]; one[2] = path[i * 3 + 2];
+                slideSneak = true;
+                boolean sOk;
+                try { sOk = follow(one, 0, 1); } finally { slideSneak = false; }
+                if (!sOk) { nav.blockedEdges.add(Nav.edge(g.idx(path[i * 3 - 3], path[i * 3 - 2], path[i * 3 - 1]), g.idx(path[i * 3], path[i * 3 + 1], path[i * 3 + 2]))); return fail("slide into the column at " + rel(path[i * 3], path[i * 3 + 1], path[i * 3 + 2]) + " pos=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz)); }
+                slides++;
+                slideLevels += path[i * 3 - 2] - path[i * 3 + 1];
+            } else if (m == Nav.GAP) {
+                int a = i * 3 - 3, b = i * 3;
+                if (!gapJump(path[a], path[a + 1], path[a + 2], path[b], path[b + 1], path[b + 2])) {
+                    if (g.in(path[a], path[a + 1], path[a + 2]) && g.in(path[b], path[b + 1], path[b + 2]))
+                        nav.blockedEdges.add(Nav.edge(g.idx(path[a], path[a + 1], path[a + 2]), g.idx(path[b], path[b + 1], path[b + 2])));
+                    unreachable.clear();
+                    return fail("gap jump " + rel(path[a], path[a + 1], path[a + 2]) + " -> " + rel(path[b], path[b + 1], path[b + 2]) + " pos=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz));
+                }
+                i++;
             } else if (m == Nav.DIG) {
                 if (!digDown(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3 + 1])) return fail("dig at " + rel(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2]));
                 i++;
@@ -845,7 +1184,22 @@ abstract class Moves extends BuildState {
                 boolean off = stepOff && (path[i * 3] != behindX || path[i * 3 + 2] != behindZ);
                 if (off) j = i + 1;   // first only the step off the column, to take it down from there
                 if (!pendingClose.isEmpty()) j = i + 1;   // one step at a time until the gate behind is closed
-                if (!follow(path, i, j)) {
+                long mvT0 = ticks;
+                // GAP_RUN: the stretch ends where a gap jump takes off straight ahead (same level, same direction): run on
+                runThrough = Gap.RUN && j < n && move[j] == Nav.GAP && j - i >= 1 && path[j * 3 - 2] == path[j * 3 - 5]
+                    && Integer.signum(path[j * 3] - path[j * 3 - 3]) == Integer.signum(path[j * 3 - 3] - path[j * 3 - 6])
+                    && Integer.signum(path[j * 3 + 2] - path[j * 3 - 1]) == Integer.signum(path[j * 3 - 1] - path[j * 3 - 4]);
+                walkRoute = path; walkRouteLen = n;
+                fastEnd = arriveLoose && j == n && !off;
+                boolean fOk;
+                try { fOk = follow(path, i, j); } finally { runThrough = false; walkRoute = null; fastEnd = false; }
+                if (MVLOG && fOk) {
+                    int nW = 0, nJ = 0, nD = 0, dy = 0, dyMax = 0;
+                    for (int k = i; k < j; k++) { if (move[k] == Nav.WALK) nW++; else if (move[k] == Nav.JUMP) nJ++; else { nD++; int d = path[k * 3 - 2] - path[k * 3 + 1]; dy += d; dyMax = Math.max(dyMax, d); } }
+                    System.out.println("MVW " + nW + " " + nJ + " " + nD + " " + dy + " " + dyMax + " " + (ticks - mvT0));
+                }
+                if (fOk && walkStop) { walkStop = false; omStopped = true; tStep = -1; stepOff = false; return true; }
+                if (!fOk) {
                     // remember the step that did not work so that the next route avoids it
                     int k = Math.max(1, failedStep);
                     if (k < n && g.in(path[k * 3 - 3], path[k * 3 - 2], path[k * 3 - 1]) && g.in(path[k * 3], path[k * 3 + 1], path[k * 3 + 2]))
@@ -870,6 +1224,108 @@ abstract class Moves extends BuildState {
     }
 
     long laddersUsed;
+    static final boolean MVLOG = System.getenv("MCB_MVLOG") != null;
+
+    // ------------------------------------------------------------------ GAP (gaps experiment; see Gap)
+    /** MCB_GAP_PROBE=1 (gap jumps off): count the stretches of travelled routes a gap jump would have cut short. */
+    static final boolean GAP_TRACE = System.getenv("MCB_GAP_TRACE") != null;
+    static final boolean GAP_PROBE = Sw.env("MCB_GAP_PROBE") != null;
+
+    /** The cells a gap jump from path[k-1] to path[k] passes through (for the remembered way out). */
+    void gapCells(int[] path, int k, IntOpenHashSet cells) {
+        int x0 = path[k * 3 - 3], y0 = path[k * 3 - 2], z0 = path[k * 3 - 1], x1 = path[k * 3], y1 = path[k * 3 + 1], z1 = path[k * 3 + 2];
+        int ax = Integer.signum(x1 - x0), az = Integer.signum(z1 - z0), L = Math.abs(x1 - x0) + Math.abs(z1 - z0);
+        for (int j = 0; j <= L; j++) for (int yy = Math.min(y0, y1); yy <= Math.max(y0, y1) + 3; yy++) {
+            int x = x0 + ax * j, z = z0 + az * j;
+            if (g.in(x, yy, z)) cells.add(g.idx(x, yy, z));
+        }
+    }
+
+    void gapProbe(int[] path, byte[] move, int n) {
+        Gap.probeRoutes++;
+        int i = 0;
+        while (i < n - 2) {
+            int x = path[i * 3], y = path[i * 3 + 1], z = path[i * 3 + 2];
+            int nt = nav.gapTargets(x, y, z);
+            int best = -1;
+            for (int j = n - 1; j >= i + 2 && best < 0; j--) {
+                int pj = g.in(path[j * 3], path[j * 3 + 1], path[j * 3 + 2]) ? g.idx(path[j * 3], path[j * 3 + 1], path[j * 3 + 2]) : -1;
+                for (int t = 0; t < nt; t++) if (nav.gapTarget[t] == pj) { best = j; break; }
+            }
+            if (best < 0) { i++; continue; }
+            int sc = 0, tw = 0;
+            for (int k = i + 1; k <= best; k++) { if (move[k] == Nav.PILLAR || move[k] == Nav.BRIDGE) sc++; if (move[k] == Nav.TOWER || move[k] == Nav.WING) tw++; }
+            int L = Math.abs(path[best * 3] - x) + Math.abs(path[best * 3 + 2] - z);
+            int routeCost = (best - i) * Nav.C_WALK + sc * (Nav.C_BRIDGE + nav.scaffoldPenalty) + tw * (Nav.C_TOWER + nav.towerPenalty);
+            if (routeCost > Gap.cost(L - 1, path[best * 3 + 1] - y)) {
+                Gap.probeHits++; Gap.probeStepsSaved += best - i - 1; Gap.probeScafSaved += sc; Gap.probeTowerSaved += tw;
+                i = best;
+            } else i++;
+        }
+    }
+
+    /** GAP: from standing at (x0,y0,z0), a jump straight across to (x1,y1,z1). */
+    boolean gapJump(int x0, int y0, int z0, int x1, int y1, int z1) {
+        String old = enter("gap");
+        try { return gapJumpImpl(x0, y0, z0, x1, y1, z1); } finally { activity = old; }
+    }
+
+    boolean gapJumpImpl(int x0, int y0, int z0, int x1, int y1, int z1) {
+        c.holdAttack(false);
+        int ax = Integer.signum(x1 - x0), az = Integer.signum(z1 - z0);
+        // GAP_RUN: arriving at speed along the jump's axis, in line, not yet past the middle: jump from the run
+        double latErr = ax != 0 ? c.z() - z0 - 0.5 : c.x() - x0 - 0.5, along = (c.x() - x0 - 0.5) * ax + (c.z() - z0 - 0.5) * az;
+        boolean running = Gap.RUN && c.onGround() && cx() == x0 && cy() == y0 && cz() == z0 && Math.abs(latErr) < 0.15 && along < 0.25
+            && (c.velocity().x * ax + c.velocity().z * az) > 0.05;
+        if (running) Gap.runs++;
+        else {
+            if (!centre(x0, y0, z0) || !middle(x0, z0)) return fail("gap: take-off " + rel(x0, y0, z0));
+            settle();
+        }
+        int L = Math.abs(x1 - x0) + Math.abs(z1 - z0), dy = y1 - y0;
+        boolean sprint = !Gap.WALK_ONLY && L - 1 > Gap.walkMax(dy);
+        Gap.tried++;
+        if (sprint) Gap.sprinted++;
+        double ox = x0 + 0.5, oz = z0 + 0.5;
+        long t0 = ticks;
+        boolean jumped = false, air = false;
+        try {
+            for (int n = 0; n < 50 + 6 * Math.max(0, -dy); n++) {
+                double u = (c.x() - ox) * ax + (c.z() - oz) * az;
+                var vel = c.velocity();
+                double v = vel.x * ax + vel.z * az;
+                boolean fwd = true, back = false, jump = false;
+                if (c.onGround() && air) break;                      // down again (where: see below)
+                if (c.onGround()) {
+                    if (u > 0.95) break;                             // walked off without the jump
+                    jump = Gap.jumpNow(u, v, sprint);                // the last tick on the take-off block (edge + 0.3)
+                    jumped |= jump;
+                } else {
+                    air = true;
+                    int pick = Gap.steer(u, v, c.y() - y1, vel.y, sprint, L);
+                    fwd = pick > 0; back = pick < 0;
+                }
+                if (GAP_TRACE && verbose) log(String.format("gap t%d u=%.3f v=%.3f y=%.3f vy=%.3f ground=%s jump=%s fwd=%s back=%s", n, u, v, c.y() - y1, vel.y, c.onGround(), jump, fwd, back));
+                // facing along the jump's axis (keys mean the same all the way), turned a little to correct drift sideways
+                double side = ax != 0 ? z1 + 0.5 - c.z() : x1 + 0.5 - c.x();
+                c.look(yawTo(ax * 3 + (ax == 0 ? side : 0), az * 3 + (az == 0 ? side : 0)), c.pitch());
+                c.keys(fwd, back, false, false, jump, false, sprint && fwd);
+                tick();
+            }
+        } finally { c.releaseKeys(); Gap.jumpTicks += ticks - t0; }
+        settle();
+        if (!(c.onGround() && cy() == y1 && cx() == x1 && cz() == z1)) {
+            // (a body that came down overlapping the landing block counts if its middle is on the block beside it)
+            boolean near = c.onGround() && cy() == y1 && Math.abs(c.x() - x1 - 0.5) < 0.8 && Math.abs(c.z() - z1 - 0.5) < 0.8;
+            if (!near) {
+                Gap.missed++;
+                if (cy() < Math.min(y0, y1)) Gap.fellShort++;
+                return fail("gap: landed at " + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz) + " for " + rel(x1, y1, z1) + (jumped ? "" : " (no jump)") + " floor=" + StateInfo.name(g.get(x0, y0 - 1, z0)) + " gap=" + StateInfo.name(g.get(x0 + ax, y0 - 1, z0 + az)) + "/" + StateInfo.name(g.get(x0 + ax, y0, z0 + az)));
+            }
+        }
+        Gap.landed++; lastGapLand = ticks;
+        return centre(x1, y1, z1);
+    }
 
     /**
      * Ladder moves path[from..n): into a ladder's cell, up or down inside it, off it onto a floor. Jump held makes the
@@ -971,7 +1427,7 @@ abstract class Moves extends BuildState {
             int cell = opened[j];
             if (g.tgt[cell] != 0 && matches(g.cur[cell], g.tgt[cell])) continue;
             // (a gate fills its cell: it is closed once the bot has left it, not around the bot)
-            boolean fillsCell = StateInfo.state[g.cur[cell]].getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock;
+            boolean fillsCell = StateInfo.fenceGate[g.cur[cell]];
             if (fillsCell && (bodyIn(g.xOf(cell), g.yOf(cell), g.zOf(cell)) || bodyIn(g.xOf(cell), g.yOf(cell) - 1, g.zOf(cell)))) { pendingClose.add(cell); continue; }
             if (!toggle(g.xOf(cell), g.yOf(cell), g.zOf(cell))) {
                 if (TRACE && verbose) log("gate at " + rel(g.xOf(cell), g.yOf(cell), g.zOf(cell)) + " not closed again: " + StateInfo.name(g.cur[cell]) + " eye=" + String.format("%.2f,%.2f,%.2f", c.eye().x - g.ox, c.eye().y - g.oy, c.eye().z - g.oz));
@@ -1041,13 +1497,26 @@ abstract class Moves extends BuildState {
      * adding blocks to it as needed, and climbs there. Blocks are added the way a player does it: the first one
      * onto the floor, further ones by clicking the column from inside it (they appear on top).
      */
+    /** STALE_CHECK (client sites; off with MCB_NO_STALECHECK): a climb that failed for want of blocks (none carried)
+     *  reads what is left again (checkScaffold), so that the next way is planned without that kind. The clean-up kept
+     *  planning a scaffolding column to its last piece with none left (0 carried, 0 in the containers, 99 loose blocks
+     *  carried), failing at once each time, until the time was up (bc49ece0). */
+    static final boolean STALE_CHECK = System.getenv("MCB_NO_STALECHECK") == null;
+
     boolean tower(int x, int y, int z, int toY) {
         String old = enter("tower");
         try { return towerImpl(x, y, z, toY); } finally { activity = old; }
     }
 
+    /** FASTTOWER (MCB_FASTTOWER=1; scaffold experiment): from inside a column a click on the piece around the head lands on
+     *  top of the column however tall it is (ScaffoldingBlockItem walks up through scaffolding, no limit): the rest of the
+     *  column goes up one piece per tick, without the look tick and the two waiting ticks of each piece. */
+    static final boolean FASTTOWER = Sw.env("MCB_FASTTOWER") != null;
+    public long fastTowerPieces;
+
     boolean towerImpl(int x, int y, int z, int toY) {
         if (!centre(x, y, z) || !middle(x, z)) return false;
+        float lastPitch = Float.NaN;
         for (int guard = 0; guard < 800; guard++) {
             if (!c.onGround()) settle();
             if (cx() != x || cz() != z) return false;
@@ -1068,30 +1537,97 @@ abstract class Moves extends BuildState {
             else if (sHere && !sBelow) { pitch = 90; sneak = true; }   // second block: sneak-click the top of the first
             else if (!sHere && !sBelow) { pitch = 90; sneak = StateInfo.interactive[g.get(x, f - 1, z)]; }   // first block: onto the floor, into the own cell
             else { if (!descend(x, f - 1, z)) return fail("tower: could not get into the column at " + rel(x, f, z)); continue; }
+            boolean fast = FASTTOWER && !sneak && pitch == -90 && lastPitch == -90 && c.pitch() == -90;
             if (sneak) { c.keys(false, false, false, false, false, true, false); tick(); tick(); }
             c.look(c.yaw(), pitch);
-            tick();                                           // (the item is in the hand from this tick on)
-            BlockHitResult hit = oracle.pick(c, c.yaw(), pitch);
+            if (!fast) tick();                                // (the item is in the hand from this tick on)
+            Hit hit = oracle.pick(c, c.yaw(), pitch);
             boolean ok = false;
             if (hit != null) {
                 int pred = oracle.predict(towerItem, hit, c.yaw(), pitch, sneak);
-                ok = pred != 0 && StateInfo.scaffolding[pred] && oracle.placedAt.getX() == x && oracle.placedAt.getY() == next && oracle.placedAt.getZ() == z;
+                ok = pred != 0 && StateInfo.scaffolding[pred] && oracle.placedX == x && oracle.placedY == next && oracle.placedZ == z;
             }
             if (ok) { c.clickUse(); tick(); }
             if (sneak) { c.releaseKeys(); tick(); }
             if (ok && !g.isTower(x, next, z)) tick();
             if (!ok || !g.isTower(x, next, z)) {
-                return fail("tower: no block at " + rel(x, next, z) + " ok=" + ok + " hit=" + (hit == null ? "none" : rel(hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ()) + " " + hit.getDirection() + " inside=" + hit.isInside()) + " feet=" + (f - g.oy) + " here/above/below=" + sHere + "/" + sAbove + "/" + sBelow);
+                return fail("tower: no block at " + rel(x, next, z) + " ok=" + ok + " hit=" + (hit == null ? "none" : rel(hit.x, hit.y, hit.z) + " " + hit.faceName() + " inside=" + hit.inside) + " feet=" + (f - g.oy) + " here/above/below=" + sHere + "/" + sAbove + "/" + sBelow);
             }
             placed++; nTowerBlocks++;
             addScaffold(x, next, z);
-            tick(); tick();
+            if (fast) fastTowerPieces++;
+            lastPitch = pitch;
+            if (!FASTTOWER || pitch != -90) { tick(); tick(); }
         }
         if (cy() == toY && c.onGround()) return true;
         return cy() > toY ? descend(x, toY, z) : climb(x, toY, z);
     }
 
 
+
+    /**
+     * WALK_WAY (revision "walkway", Rust `wing`): standing in cell (px,py,pz) on the top piece of a scaffolding column, put a
+     * piece of scaffolding beside that piece towards (x,z) - looking straight down at the piece underfoot, facing that way,
+     * one click - and step onto it.
+     */
+    boolean wing(int px, int py, int pz, int x, int z) {
+        if (count(towerItem) == 0 || !hold(towerItem)) return false;
+        if (!centre(px, py, pz) || !middle(px, pz)) return false;
+        if (!c.onGround()) settle();
+        if (cx() != px || cy() != py || cz() != pz || !g.isTower(px, py - 1, pz) || g.get(x, py - 1, z) != 0) return false;
+        float yaw = yawTo(x - px, z - pz);
+        c.look(yaw, 90);
+        tick();
+        Hit hit = oracle.pick(c, c.yaw(), 90);
+        boolean ok = false;
+        if (hit != null) {
+            int pred = oracle.predict(towerItem, hit, c.yaw(), 90, false);
+            ok = pred != 0 && StateInfo.scaffolding[pred] && oracle.placedX == x && oracle.placedY == py - 1 && oracle.placedZ == z && Grid.scafDistance(pred) < 7;
+        }
+        if (ok) { c.clickUse(); tick(); }
+        if (ok && !g.isTower(x, py - 1, z)) tick();
+        if (!ok || !g.isTower(x, py - 1, z)) {
+            if (verbose) log("walkway piece from " + rel(px, py, pz) + " to " + rel(x, py, z) + ": hit " + (hit == null ? "none" : rel(hit.x, hit.y, hit.z) + " " + hit.faceName()) + " predicted at " + rel(oracle.placedX, oracle.placedY, oracle.placedZ) + " ok=" + ok + " underfoot " + StateInfo.name(g.get(px, py - 1, pz)) + " there " + StateInfo.name(g.get(x, py - 1, z)) + " pos " + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz));
+            return fail("walkway piece: no block");
+        }
+        placed++; nTowerBlocks++; nWings++;
+        addScaffold(x, py - 1, z);
+        // (Rust: with `walkdown` the run goes on wing_recs, for the bot to take down itself; that part is left out - the
+        // run stays for the clean-up)
+        wingsHang = true;
+        setHangFloor(true);
+        one[0] = x; one[1] = py; one[2] = z;
+        return follow(one, 0, 1);
+    }
+
+    /**
+     * STILT: standing in cell (px,py,pz) on a walkway piece at its limit, put a loose block under that piece by clicking the
+     * piece's bottom face (a face the bot cannot see from above: a forced hit, as the server accepts it). The piece and the
+     * walkway behind it count from 0 again once the game has re-read them (a tick or two).
+     */
+    boolean stilt(int px, int py, int pz) {
+        String old = enter("tower");
+        try {
+            if (count(scaffoldItem) == 0 || !hold(scaffoldItem)) return false;
+            if (!centre(px, py, pz) || !middle(px, pz)) return false;
+            if (!c.onGround()) settle();
+            int sy = py - 2;
+            if (cx() != px || cy() != py || cz() != pz || !g.isTower(px, py - 1, pz) || g.get(px, sy, pz) != 0) return false;
+            Hit hit = new Hit(px + 0.5, py - 1, pz + 0.5, Hit.DOWN, px, py - 1, pz, false);
+            int pred = oracle.predict(scaffoldItem, hit, c.yaw(), 90, false);
+            if (pred == 0 || oracle.placedX != px || oracle.placedY != sy || oracle.placedZ != pz) { stiltFails++; return false; }
+            c.look(c.yaw(), 90);
+            c.forceHit(hit);
+            c.clickUse();
+            tick();
+            if (g.get(px, sy, pz) == 0) tick();
+            if (g.get(px, sy, pz) == 0) { stiltFails++; return false; }
+            placed++; nStilts++;
+            addScaffold(px, sy, pz);
+            tick(); tick();   // (the walkway's pieces count again from the stilt)
+            return true;
+        } finally { activity = old; }
+    }
 
     /**
      * Off. Tried: it clears the build of short columns as it goes (no scaffolding left on three test builds), but the
@@ -1152,7 +1688,7 @@ abstract class Moves extends BuildState {
         }
         c.releaseKeys();
         if (ok) { placed++; addScaffold(x, y, z); nPillarMoves++; }
-        else fail("pillar: no block appeared; y0=" + String.format("%.2f", y0 - g.oy) + " now=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz) + " hit=" + (c.lastHit() == null ? "none" : rel(c.lastHit().getBlockPos().getX(), c.lastHit().getBlockPos().getY(), c.lastHit().getBlockPos().getZ()) + "/" + c.lastHit().getDirection()) + " above=" + StateInfo.name(g.get(x, y + 2, z)) + "," + StateInfo.name(g.get(x, y + 3, z)));
+        else fail("pillar: no block appeared; y0=" + String.format("%.2f", y0 - g.oy) + " now=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz) + " hit=" + (c.lastHit() == null ? "none" : rel(c.lastHit().x, c.lastHit().y, c.lastHit().z) + "/" + c.lastHit().faceName()) + " above=" + StateInfo.name(g.get(x, y + 2, z)) + "," + StateInfo.name(g.get(x, y + 3, z)));
         settle();
         return ok;
     }
@@ -1189,6 +1725,80 @@ abstract class Moves extends BuildState {
         return follow(one, 0, 1);
     }
 
+    // ---- RIDE (MCB_RIDE=clean|all; descent experiment): a column the bot goes down and that has done its work comes down
+    // with it - the piece up to 3 below the feet is broken (within reach; a drop of 3 does no harm), everything above
+    // follows, and the bot drops onto the piece below. Done again until the bot is at the level it wanted. Saves the
+    // later walk to the column's foot (and, with drops on, the pieces fall with the bot).
+    static final String RIDE = Sw.env("MCB_RIDE");
+    /** RIDE: no other piece of the bot's own (not hanging on this column) higher than the target level within this many
+     *  blocks across: the column may still be wanted to get at it. */
+    static final int RIDE_NEAR = Integer.parseInt(System.getenv().getOrDefault("MCB_RIDE_NEAR", "8"));
+    public long rides, rideLevels, rideFails, slides, slideLevels;
+    static final int RIDE_LOW = Integer.parseInt(System.getenv().getOrDefault("MCB_RIDE_LOW", "16"));
+
+    boolean rideOk(int x, int toY, int z) {
+        // low: in the main pass too while the bot is short of scaffolding and picks up its drops (the pieces come back)
+        boolean low = "low".equals(RIDE) && !cleaning && pickupMode() && count(towerItem) < RIDE_LOW;
+        if (RIDE == null || !(cleaning || "all".equals(RIDE) || low)) return false;
+        if (!c.onGround() || cy() - toY < 2) return false;
+        // the bot's own column, from toY to its top (what the bot stands in or on)
+        int top = cy() - 1;
+        while (g.in(x, top + 1, z) && g.isTower(x, top + 1, z)) top++;
+        for (int y = toY; y <= top; y++) if (!g.in(x, y, z) || !scaffold.contains(g.idx(x, y, z)) || !g.isTower(x, y, z)) return false;
+        // nothing of the bot's own near by and higher up that the column may still be wanted for
+        if (!low) for (int i : scaffold) {
+            int sx = g.xOf(i), sy = g.yOf(i), sz = g.zOf(i);
+            if (sx == x && sz == z) continue;
+            if (sy < toY || Math.abs(sx - x) + Math.abs(sz - z) > RIDE_NEAR) continue;
+            if (wingsHang && StateInfo.scaffolding[g.cur[i]] && Grid.scafDistance(g.cur[i]) != 0) continue;   // (hangs: comes down too)
+            return false;
+        }
+        return true;
+    }
+
+    boolean ride(int x, int toY, int z) {
+        rides++;
+        c.releaseKeys();
+        for (int guard = 0; cy() > toY && guard < 64; guard++) {
+            if (!c.onGround()) settle();
+            int f = cy();
+            int p = Math.max(toY, f - 3);
+            if (!g.in(x, p, z) || !scaffold.contains(g.idx(x, p, z)) || !g.isTower(x, p, z)) break;
+            var e = c.eye();
+            if (!findBreak(x, p, z, e.x, e.y, e.z, click)) break;
+            if (!breakBlock(x, p, z, click.ax, click.ay, click.az, 40)) break;
+            for (int n = 0; n < 60 && !(c.onGround() && c.y() < p + 0.02); n++) tick();
+            if (!(c.onGround() && cy() <= p)) break;
+            rideLevels += f - cy();
+        }
+        if (cy() > toY) { rideFails++; return descend(x, toY, z); }   // what is left, the usual way
+        settle();
+        if (pickupMode()) collectFresh();
+        return c.onGround() && cy() == toY && cx() == x && cz() == z;
+    }
+
+    /** TBRIDGE: standing in cell (px,py,pz), put the build's block into (x,ty,z) - beside the block stood on, one down -
+     *  from here (any face: ANYFACE gives the side of the block underfoot), book it as built, and step onto it. */
+    public long tbridges, tbridgeFails;
+    boolean tbridge(int px, int py, int pz, int x, int ty, int z) {
+        String old = enter("tbridge");
+        try {
+            int i = g.idx(x, ty, z), t = g.tgt[i];
+            if (t == 0) { tbridgeFails++; return false; }
+            if (!matches(g.cur[i], t)) {
+                if (g.cur[i] != 0) { tbridgeFails++; return false; }
+                Spec sp = spec(t);
+                if (count(sp.item) == 0 || !sp.placeable) { tbridgeFails++; return false; }
+                if (!c.onGround()) settle();
+                if (!placeFromHere(x, ty, z, t, sp) || !matches(g.get(x, ty, z), t)) { tbridgeFails++; if (verbose) log("target bridge: no placement of " + rel(x, ty, z) + " from " + rel(cx(), cy(), cz())); return false; }
+                tbridges++;
+                cellBuilt(i);
+            }
+            one[0] = x; one[1] = ty + 1; one[2] = z;
+            return follow(one, 0, 1);
+        } finally { activity = old; }
+    }
+
     /** Standing on a scaffold block in cell (x,y,z): break it (and any directly under it down to targetY) and sink. */
     boolean digDown(int x, int y, int z, int targetY) {
         String old = enter("dig");
@@ -1197,6 +1807,7 @@ abstract class Moves extends BuildState {
 
     boolean digDownImpl(int x, int y, int z, int targetY) {
         nDigMoves++;
+        digLevels += Math.max(0, y - targetY);
         if (verbose && digLogs++ < 6) log("digDown from " + rel(x, y, z) + " to y=" + (targetY - g.oy) + " pos=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz) + " ground=" + c.onGround() + " under=" + StateInfo.name(g.get(x, y - 1, z)) + " own=" + StateInfo.name(g.get(x, y, z)) + " stand=" + g.stand16(x, y, z) + " scaf=" + scaffold.contains(g.idx(x, y - 1, z)));
         if (!centre(x, y, z)) return false;
         for (int yy = y - 1; yy >= targetY; yy--) {
@@ -1215,18 +1826,76 @@ abstract class Moves extends BuildState {
     /** Gets next to a walled-in cell by breaking a way to it through the build (what is broken is put back later). */
     boolean tunnelTo(int x, int y, int z) {
         undoRope();
+        if (Nav.PFTUN && tunnelHopeless(x, y, z)) return false;
         for (int dy = 0; dy >= -1; dy--) for (int d = 0; d < 4; d++) {
             int nx = x + DXH[d], ny = y + dy, nz = z + DZH[d];
             if (!g.in(nx, ny, nz) || ny < g.oy) continue;
             nav.mine = this::mineTicks;
             nav.effort = 20;
             boolean ok = search(nx, ny, nz, 60000);
-            if (!ok) { pocket = enclosed(); desperate = true; ok = search(nx, ny, nz, 60000); desperate = false; if (ok && pocket) pocketWays++; pocket = false; }
+            if (!ok) { pocket = enclosed(); desperate = true; ok = search(nx, ny, nz, 60000); if (!ok && pocket && Moves.LAST_BREAK) { reckless = true; try { ok = search(nx, ny, nz, 60000); } finally { reckless = false; } if (ok) recklessWays++; } desperate = false; if (ok && pocket) pocketWays++; pocket = false; }
             nav.mine = null;
             nav.effort = 1;
             if (verbose && tunnelLogs++ < 30) log("tunnel to " + rel(nx, ny, nz) + " for " + rel(x, y, z) + ": " + ok + " expanded=" + nav.expanded + " cell=" + StateInfo.name(g.get(nx, ny, nz)) + " below=" + StateInfo.name(g.get(nx, ny - 1, nz)) + " mineTicks=" + mineTicks(nx, ny, nz) + "/" + mineTicks(nx, ny + 1, nz));
+            long minedWas = mined;
             if (ok && travel()) return true;
+            // REUSE_OPENING: the bot broke a way open and then could not step into it from where it stood: the way that
+            // is open now is tried once more, without breaking anything (nav.mine is null), before another side is broken open
+            if (REUSE_OPENING && ok && mined > minedWas) {
+                unreachable.clear(); badStand.clear();
+                if (!c.onGround()) settle();
+                if (search(nx, ny, nz, 60000) && travel()) return true;
+            }
         }
         return false;
+    }
+
+    /**
+     * Before tunnelTo asks for a way to each of the eight places next to the cell in turn (twice each: by the usual
+     * rules, then by the last-resort ones): one question for a way to any of them, with the same rules, from the same
+     * spot, with no less budget. No way to any (and not for want of room around the bot, which is what the second
+     * tries of search are for): then there is taken to be none to each, and up to sixteen searches are not made.
+     * (Not a proof: each of those searches heads for its own place.)
+     */
+    private boolean tunnelHopeless(int x, int y, int z) {
+        if (!g.in(x, y, z)) return false;
+        int[] cells = new int[8];
+        int n = 0;
+        for (int dy = 0; dy >= -1; dy--) for (int d = 0; d < 4; d++) {
+            int nx = x + DXH[d], ny = y + dy, nz = z + DZH[d];
+            if (g.in(nx, ny, nz) && ny >= g.oy) cells[n++] = g.idx(nx, ny, nz);
+        }
+        if (n == 0) return false;
+        // (a bot that is not standing: search waits for it first, every time - this question must cost no time)
+        if (!c.onGround() || !g.in(cx(), cy(), cz())) return false;
+        // (the rules of search as tunnelTo calls it)
+        nav.startH = Math.max(0, Math.min(15, (int) Math.round((c.y() - cy()) * 16)));
+        nav.towersOn = haveTower && !towersOff && !noScaffoldNav;
+        boolean thrifty = cleaning && forceMine;
+        var mineWas = nav.mine;
+        int effortWas = nav.effort, towerWas = nav.towerPenalty, scaffoldWas = nav.scaffoldPenalty, extraWas = nav.extraEffort;
+        boolean desperateWas = desperate;
+        nav.mine = this::mineTicks;
+        nav.effort = thrifty ? 4 : 20;
+        if (thrifty) { nav.towerPenalty = 120; nav.scaffoldPenalty = 170; }
+        // (a neighbour is at most one step and one level further from the bot than the cell is.) Twice the budget of
+        // one of those searches: the nearest of the eight places draws this search first, and that need not be the
+        // one with a way to it.
+        int d = Math.abs(x - cx()) + Math.abs(z - cz()) + 3 * Math.abs(y - cy());
+        nav.extraEffort += nav.effort * 80 * 4 + nav.effort * (400 + 80 * (d + 4));
+        nav.goalAny = java.util.Arrays.copyOf(cells, n);
+        boolean hopeless = true;
+        try {
+            for (int k = 0; k < 2 && hopeless; k++) {
+                desperate = k == 1;
+                boolean ok = nav.search(cx(), cy(), cz(), x, y, z, 60000, this::scaffoldOk);
+                if (ok || nav.expanded <= 400) hopeless = false;
+            }
+        } finally {
+            nav.goalAny = null;
+            nav.mine = mineWas; nav.effort = effortWas; nav.towerPenalty = towerWas; nav.scaffoldPenalty = scaffoldWas; nav.extraEffort = extraWas;
+            desperate = desperateWas;
+        }
+        return hopeless;
     }
 }

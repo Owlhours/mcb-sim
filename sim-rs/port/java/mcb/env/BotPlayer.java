@@ -18,12 +18,12 @@ import net.minecraft.world.phys.Vec3;
 /**
  * The bot's body: an ordinary server-side player entity whose movement is simulated by the unmodified vanilla
  * physics ({@code LivingEntity.aiStep/travel/move}), driven by key states exactly the way the vanilla client's
- * {@code LocalPlayer} + {@code KeyboardInput} drive it. The overrides below are transcriptions of the 26.2 client
- * logic (LocalPlayer.aiStep prefix, applyInput, modifyInput, sprint/crouch state machine); nothing here adds an
+ * {@code LocalPlayer} + {@code KeyboardInput} drive it. The overrides below transcribe the client logic (26.2; 26.3 is the same here)
+ * (LocalPlayer.aiStep prefix, applyInput, modifyInput, sprint/crouch state machine); nothing here adds an
  * ability the client does not have.
  */
 public final class BotPlayer extends ServerPlayer {
-    /** Keys held during the tick being simulated (set by {@link Client} before each tick). */
+    /** Keys held during the tick being simulated (set by {@link BotClient} before each tick). */
     Input pendingKeys = Input.EMPTY;
     /** KeyboardInput state: keys as of the last input.tick(), and the normalised move vector. */
     private Input keyPresses = Input.EMPTY;
@@ -82,7 +82,7 @@ public final class BotPlayer extends ServerPlayer {
             connection.handlePlayerInput(new ServerboundPlayerInputPacket(keyPresses));
             lastSentInput = keyPresses;
         }
-        if (!noPhysics) {
+        if (!noPhysics) {   // (26.3 adds "&& !isPassenger()"; this body never rides anything, so it is the same)
             double w = getBbWidth() * 0.35;
             moveTowardsClosestSpace(getX() - w, getZ() + w);
             moveTowardsClosestSpace(getX() - w, getZ() - w);
@@ -97,8 +97,16 @@ public final class BotPlayer extends ServerPlayer {
             if (keyPresses.sprint()) setSprinting(true);
         }
         if (isSprinting() && shouldStopRunSprinting()) setSprinting(false);
+        double x0 = getX(), y0 = getY(), z0 = getZ();
         super.aiStep();
+        // HARNESS_FALLS (gaps experiment, MCB_HARNESS_FALLS=1): a player is client-authoritative, so Entity.move never
+        // counts its falls on the server; a real server does it from the movement packets
+        // (ServerGamePacketListenerImpl.handleMovePlayer -> doCheckFallDamage). Without this the harness never hurts the
+        // bot, even with the fallDamage rule on (the client env).
+        if (HARNESS_FALLS) doCheckFallDamage(getX() - x0, getY() - y0, getZ() - z0, onGround());
     }
+
+    static final boolean HARNESS_FALLS = System.getenv("MCB_HARNESS_FALLS") != null;
 
     /** LocalPlayer.applyInput + modifyInput (replaces the server-side "xxa *= 0.98" of LivingEntity.applyInput). */
     @Override
