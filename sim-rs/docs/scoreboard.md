@@ -23,6 +23,39 @@ builds were looked at - no dev3 build was traced, and the two that became exact 
 other sets.
 `dev2big` (30 builds of 8k-80k blocks) is the stress set.
 
+## MCB Builder history (2026-12-04): q3c, sl, m0, micro head against Java
+
+The bot moved to MCB Builder after covertour (= MCB Builder 7250ad0). Base check: mcsim `covertour` vs Java 7250ad0:
+31/31 gate builds and 41/41 dev130 builds exact. Then the port to dfdcf6c (micro head, revisions `qimprove`, `q3c`, `sl`,
+`m0`, `micro`). Reference rows: the stored Java rows of the microint experiment (ladder runner, depot env, sites 64,64 /
+4096,-4096 / 110000,0) for q3c, sl, m0; fresh Java rows (harness RunCorpus, with the metrics column) for micro head with
+GAP on. Compared with `tools/laddercmp.py` (exact = status, ticks, placed, missing, wrong, leftover, scaffolding placed
+and left, trips, sections, failed sections). Rows where the Java runner hit its 1800 s wall clock are not compared.
+Made with `tools/resultstable.py`.
+
+| rev | set | site | builds | verdict | exact | not exact |
+|---|---|---|---|---|---|---|
+| q3c | dev130 | 64,64 | 130 | 130/130 | 127/130 | 5f74a607 81f49223 3aa40858 |
+| q3c | dev130 | 4096,-4096 | 129 | 129/129 | 125/129 | e4e384f2 5f74a607 2f7467b7 81f49223; wall-limit rows not compared: 3aa40858 |
+| q3c | dev130 | 110000,0 | 130 | 130/130 | 127/130 | e4e384f2 5f74a607 81f49223 |
+| q3c | lgfail57 | 64,64 | 57 | 57/57 | 50/57 | b7a064ab fd0a1cd7 3aa40858 95feb558 8150b182 81f49223 c78cfc10 |
+| q3c | lgfail57 | 4096,-4096 | 47 | 47/47 | 44/47 | 8150b182 81f49223 c78cfc10; wall-limit rows not compared: 3aa40858 |
+| sl | dev130 | 64,64 | 130 | 130/130 | 128/130 | 5f74a607 38bef115 |
+| sl | dev130 | 4096,-4096 | 130 | 130/130 | 128/130 | 5f74a607 38bef115 |
+| sl | dev130 | 110000,0 | 130 | 130/130 | 128/130 | 5f74a607 38bef115 |
+| sl | lgfail57 | 64,64 | 57 | 57/57 | 54/57 | 95feb558 8150b182 c78cfc10 |
+| m0 | dev130 | 4096,-4096 | 130 | 130/130 | 127/130 | 5f74a607 38bef115 2f7467b7 |
+| m0 | dev130 | 110000,0 | 55 | 55/55 | 53/55 | 5f74a607 38bef115 |
+| micro | dev130 | 64,64 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 |
+| micro | dev130 | 4096,-4096 | 124 | 124/124 | 121/124 | 38bef115 5f74a607 81f49223 |
+
+Capped env (`MCSIM_CAP=256,64`, item entities modelled; m0, realbench5, seed 0, Java rows with MCB_DETRAND): verdicts
+5/5, no row exact; ticks 895a0944 93,981 / 94,588, 5753c5a2 367,987 / 368,035, bc49ece0 77,575 / 77,999, 08db1867
+325,022 / 402,637, b1c53e1f 3,414,526 / 1,339,633 (Java / mcsim).
+
+Speed (aggregate, one core, dev130, shared box): micro 3,156x (GAP turns off the dry-pocket memo), sl 4,823x, q3c 3,544x;
+on the same 44 builds covertour 2,823x and micro 4,384x. Java harness ~240x.
+
 ## `2d9a193` against Java: first reference rows (small, strat-small, dev2)
 
 Rows and placement logs for the three development sets arrived from the Java side
