@@ -38,6 +38,8 @@ pub struct Mi {
     pub climb_sweeping: bool, pub sweep_avoid: FastSet<i32>,
     /// STEP_OFF (sl)
     pub step_off_tries: i64, pub step_offs: i64, pub step_off_falls: i64,
+    /// Supplies.collectFailed, reclaimFailed, lastReclaim
+    pub collect_failed: FastMap<i32, i64>, pub reclaim_failed: FastSet<i32>, pub last_reclaim: i64,
     pub n_stilts: i64, pub stilt_fails: i64,
     /// climb (m0)
     pub rope_stays: i64, pub safe_undos: i64, pub safe_undo_fails: i64,
@@ -48,7 +50,7 @@ impl Default for Mi {
         Mi { aim_dirs: 0xF, world_edits: 0, sweep_ticks: -1, sweep_edits: -1, sweep_cell: -1, sweep_none: false, sweeps: 0, sweep_repeats: 0, aim_grid: 0,
             undoing_rope: false, litter_refused: 0, last_temp_gone: i64::MIN / 2, gate_loose: FastSet::default(), gate_strict_placed: 0, gate_close: 0, gate_loose_fallback: 0,
             pickup_latched: false, last_collect: i64::MIN / 2, scaffold_removed: 0, loose_out: 0, scaffold_peak: 0, keep_used: 0,
-            no_face_as: FastMap::default(), sf2_skips: 0, eg_swept: 0, eg_best: i64::MAX, eg_in_rounds: false, anyface_uses: 0, anyface_breaks: 0, scaf_forced: false, climb_sweeping: false, sweep_avoid: FastSet::default(), step_off_tries: 0, step_offs: 0, step_off_falls: 0, n_stilts: 0, stilt_fails: 0, rope_stays: 0, safe_undos: 0, safe_undo_fails: 0 }
+            no_face_as: FastMap::default(), sf2_skips: 0, eg_swept: 0, eg_best: i64::MAX, eg_in_rounds: false, anyface_uses: 0, anyface_breaks: 0, scaf_forced: false, climb_sweeping: false, sweep_avoid: FastSet::default(), step_off_tries: 0, step_offs: 0, step_off_falls: 0, collect_failed: FastMap::default(), reclaim_failed: FastSet::default(), last_reclaim: 0, n_stilts: 0, stilt_fails: 0, rope_stays: 0, safe_undos: 0, safe_undo_fails: 0 }
     }
 }
 
@@ -143,7 +145,8 @@ impl Bot {
         n < sw.thrift_min
     }
 
-    /// Supplies.collectDrops(want, fresh)
+    /// Supplies.collectDrops(want, fresh): walks to its own drops lying about (item entities: the capped env) and picks
+    /// them up, nearest first.
     pub fn collect_drops(&mut self, want: u16, fresh: bool) -> bool {
         let sw = crate::sw::sw();
         if sw.stage < 1 { return false; }
@@ -158,22 +161,107 @@ impl Bot {
         let want_item = want != 0 && self.count(want) == 0 && self.in_depot(want) == 0;
         if !want_loose && !want_tower && !want_item { return false; }
         self.mi.last_collect = self.ticks;
+        let _ag = super::nav::act("collecting drops");
+        let carried = |b: &Bot| b.loose_carried() + b.count(b.tower_item) + if want_item { b.count(want) } else { 0 };
+        let before = carried(self);
         if pick { let mut w = 0; while w < 16 && self.ticks - self.mi.last_temp_gone < 16 { self.tick(); w += 1; } }
-        // (c.lyingItems: nothing lies about in this world - in a capped Java run there may be drops: not modelled)
-        self.c.w.unmodelled += 1;
-        false
+        let rounds = if pick { sw.pick_rounds } else { 8 };
+        for _round in 0..rounds {
+            let li = self.c.lying_items(if on_rope { 8.0 } else { 12.0 });
+            let mut best: Option<usize> = None;
+            let mut bd = f64::MAX;
+            for (k, e) in li.iter().enumerate() {
+                let it = e[3] as u16;
+                if !((want_loose && it == self.scaffold_item) || (want_tower && it == self.tower_item) || (want_item && it == want)) { continue; }
+                let (x, y, z) = (e[0], e[1], e[2]);
+                if !self.g.inside(x, y, z) || (self.cx() == x && self.cy() == y && self.cz() == z) { continue; }
+                if on_rope && (y - self.cy()).abs() > 1 { continue; }
+                let key = self.g.idx(x, y, z) as i32;
+                if self.ticks - self.mi.collect_failed.get(&key).copied().unwrap_or(i64::MIN / 2) < 1200 { continue; }
+                let (dx, dy, dz) = (x as f64 + 0.5 - self.c.x(), y as f64 - self.c.y(), z as f64 + 0.5 - self.c.z());
+                let d = dx * dx + dy * dy * 4.0 + dz * dz;
+                if d < bd { bd = d; best = Some(k); }
+            }
+            let Some(k) = best else { break };
+            let (x, y, z) = (li[k][0], li[k][1], li[k][2]);
+            let had = carried(self);
+            self.no_scaffold_nav = true;
+            let mut ok = self.search(x, y, z, 20000);
+            // PICK_CLIMB: a heap of its own drops up on the build is climbed to with the usual ways
+            if !ok && pick && sw.pick_climb && !on_rope && self.loose_carried() >= 16 {
+                let at: i32 = li.iter().filter(|e| (e[3] as u16 == self.scaffold_item || e[3] as u16 == self.tower_item) && e[1] == y && (e[0] - x).abs() <= 2 && (e[2] - z).abs() <= 2).map(|e| e[4]).sum();
+                if at >= sw.pick_climb_min { self.no_scaffold_nav = false; ok = self.search(x, y, z, 20000); }
+            }
+            ok = ok && self.travel();
+            self.no_scaffold_nav = false;
+            for _ in 0..3 { self.tick(); }
+            if !ok || carried(self) <= had { let key = self.g.idx(x, y, z) as i32; self.mi.collect_failed.insert(key, self.ticks); }
+            if want_item && self.count(want) > 0 { break; }
+        }
+        let got = carried(self) - before;
+        if got > 0 { self.check_scaffold(); }
+        got > 0
     }
 
     /// Supplies.collectFresh
     pub fn collect_fresh(&mut self) -> bool { let f = crate::sw::sw().pick_fresh; self.pickup_mode() && self.collect_drops(0, f) }
 
-    /// Supplies.reclaimLoose: only where the supply is finite (not modelled: counted)
+    /// Supplies.reclaimLoose: short of loose blocks with none in the chests, the bot takes back its own loose blocks that
+    /// stand about - within reach first, else the nearest it can walk to - except one its way back needs.
     pub fn reclaim_loose(&mut self) -> bool {
         let sw = crate::sw::sw();
-        if sw.stage < 1 || !self.finite_supply() || !sw.reclaim || !self.rope.is_empty() || !self.c.on_ground() || self.cleaning { return false; }
+        if sw.stage < 1 || !self.finite_supply() || !sw.reclaim || self.ticks - self.mi.last_reclaim < 200 || !self.rope.is_empty() || !self.c.on_ground() || self.cleaning { return false; }
         if self.loose_carried() >= 16 || self.loose_in_stock() { return false; }
-        self.c.w.unmodelled += 1;
-        false
+        self.mi.last_reclaim = self.ticks;
+        let _ag = super::nav::act("reclaiming loose blocks");
+        let tb = t();
+        let mut got = 0;
+        let open = self.way_out(self.cx(), self.cy(), self.cz(), false);
+        let (x, y, z) = (self.cx(), self.cy(), self.cz());
+        let mut e = self.c.eye();
+        for dy in (-4..=5).rev() { for dz in -4..=4 { for dx in -4..=4 {
+            let (tx, ty, tz) = (x + dx, y + dy, z + dz);
+            if !self.g.inside(tx, ty, tz) || (dx == 0 && dz == 0 && dy <= -1) { continue; }
+            let si = self.g.idx(tx, ty, tz);
+            let cur = self.g.cur[si];
+            if !self.scaffold.contains(si as i32) || tb.scaffolding[cur as usize] || tb.item[cur as usize] != self.scaffold_item { continue; }
+            if open && self.cuts_off(si) { continue; }
+            if self.find_break(tx, ty, tz, e[0], e[1], e[2]) {
+                let cl = self.click.clone();
+                let bt = 80.max(self.break_ticks(self.g.get(tx, ty, tz)));
+                if self.break_block(tx, ty, tz, cl.ax, cl.ay, cl.az, bt) { got += 1; if !self.c.on_ground() { self.settle(); } e = self.c.eye(); }
+            }
+        } } }
+        if got == 0 {
+            let mut best: i32 = -1; let mut bd = i64::MAX;
+            for i in self.scaffold.keys() {
+                let cur = self.g.cur[i as usize];
+                if tb.scaffolding[cur as usize] || tb.item[cur as usize] != self.scaffold_item || self.mi.reclaim_failed.contains(&i) { continue; }
+                let iu = i as usize;
+                let d = (self.g.x_of(iu) - x).abs() as i64 + (self.g.y_of(iu) - y).abs() as i64 * 2 + (self.g.z_of(iu) - z).abs() as i64;
+                if d < bd && d <= 48 { bd = d; best = i; }
+            }
+            if best >= 0 {
+                self.no_scaffold_nav = true;
+                let ok = self.remove_scaffold(best as usize);
+                self.no_scaffold_nav = false;
+                if ok { got += 1; } else { self.mi.reclaim_failed.insert(best); }
+            }
+        }
+        if got > 0 { self.mi.last_collect = 0; self.collect_drops(0, false); }
+        got > 0
+    }
+
+    /// Supplies.cutsOff: would the bot, with the block in cell gone, have no way back to the chests from where it stands?
+    fn cuts_off(&mut self, cell: usize) -> bool {
+        let was = self.g.cur[cell];
+        self.g.put(cell, 0);
+        let (uw, lw) = (self.witness_usable, self.witness_learn);
+        self.witness_usable = false; self.witness_learn = false;
+        let r = !self.way_out(self.cx(), self.cy(), self.cz(), false);
+        self.witness_usable = uw; self.witness_learn = lw;
+        self.g.put(cell, was);
+        r
     }
 }
 

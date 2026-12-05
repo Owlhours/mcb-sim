@@ -134,6 +134,11 @@ impl Sim {
     pub fn click_use(&mut self) { self.use_click = true; }
     /// BotClient.forceHit: the next use or attack lands on this hit (ANYFACE)
     pub fn force_hit(&mut self, h: Hit) { self.forced = Some(h); }
+    /// BotClient.lyingItems: items on the ground within r of the player's box: (cell x, y, z, item, count)
+    pub fn lying_items(&self, r: f64) -> Vec<[i32; 5]> {
+        let area = self.pl.bb.inflate(r);
+        self.w.items.iter().filter(|e| !e.removed && e.on_ground && e.bb().intersects(&area)).map(|e| [floor(e.pos[0]), floor(e.pos[1]), floor(e.pos[2]), e.item as i32, e.count as i32]).collect()
+    }
     pub fn click_attack(&mut self) { self.attack_click = true; }
     pub fn hold_attack(&mut self, h: bool) { self.attack_held = h; }
     pub fn hold_use(&mut self, h: bool) { self.use_held = h; }
@@ -452,7 +457,7 @@ impl Sim {
         let changed = self.w.remove_block(q, false);
         if changed { rules::destroyed(&mut self.w, q, st); }
         // Block.playerDestroy (only with the right tool for drops; the hand never holds a tool)
-        if changed && !t().requires_tool[st as usize] { self.pl.cause_food_exhaustion(0.005); }
+        if changed && !t().requires_tool[st as usize] { self.pl.cause_food_exhaustion(0.005); self.w.drop_block(q, st); }
         true
     }
 
@@ -599,7 +604,7 @@ impl Sim {
             && self.w.pending_block_events() == 0
             && !rules::redstone::pending_tickers()
             && !self.w.has_pending_changes()
-            && self.w.falling.is_empty();
+            && self.w.falling.is_empty() && self.w.items.is_empty();
         if !idle {
             if self.env.force_full > 0 { self.env.force_full -= 1; }
             self.env.since_full = 0;
@@ -657,6 +662,7 @@ impl Sim {
             if self.w.get(m.pos) == 0 || dx * dx + dy * dy + dz * dz > 64.0 { let mp = m.pos; self.menu = None; rules::basic::menu_closed(&mut self.w, mp); }
         }
         self.tick_falling();
+        self.w.tick_items();
         let pl = &mut self.pl;
         rules::redstone::tick_block_entities_with(&mut self.w, &mut |w, m, np| pl.piston_push(w, m, np));
     }

@@ -91,6 +91,7 @@ impl Aabb {
         for i in 0..3 { if d[i] < 0.0 { r.min[i] += d[i]; } else if d[i] > 0.0 { r.max[i] += d[i]; } }
         r
     }
+    pub fn inflate3(&self, x: f64, y: f64, z: f64) -> Aabb { Aabb { min: [self.min[0] - x, self.min[1] - y, self.min[2] - z], max: [self.max[0] + x, self.max[1] + y, self.max[2] + z] } }
     pub fn inflate(&self, a: f64) -> Aabb { Aabb { min: [self.min[0] - a, self.min[1] - a, self.min[2] - a], max: [self.max[0] + a, self.max[1] + a, self.max[2] + a] } }
     pub fn deflate(&self, a: f64) -> Aabb { self.inflate(-a) }
     /// AABB.intersects (strict)

@@ -82,6 +82,8 @@ pub struct World {
     pub n_set: u64, pub n_shape: u64, pub n_neighbor: u64, pub n_ticks: u64,
     /// set when something the model does not cover happened (explosions and the like); the run notes it
     pub unmodelled: u64,
+    /// (capped env, items.rs) item entities, whether broken blocks drop, DetRandHook's random, the entity counter
+    pub items: Vec<crate::items::ItemEnt>, pub drops_on: bool, pub drop_rng: crate::items::LegacyRandom, pub next_entity_id: i32,
     /// number of registered game event listeners (sculk sensor block entities, rules::vibrations)
     pub vib_listeners: u32,
     /// the player died during this build (reported in the run log)
@@ -108,7 +110,7 @@ impl World {
             changed: Vec::new(), changed_set: FastSet::default(),
             falling: Vec::new(), entities: Vec::new(), containers: FastMap::default(),
             rng: 0x5DEECE66D, opened_menu: None,
-            n_set: 0, n_shape: 0, n_neighbor: 0, n_ticks: 0, unmodelled: 0, vib_listeners: 0, player_died: false, rand_draws: 0, level_time: 0,
+            n_set: 0, n_shape: 0, n_neighbor: 0, n_ticks: 0, unmodelled: 0, items: Vec::new(), drops_on: false, drop_rng: crate::items::LegacyRandom::new(1), next_entity_id: 1000, vib_listeners: 0, player_died: false, rand_draws: 0, level_time: 0,
         };
         // the ground layer inside the box
         if ground_top >= y0 && ground_top < y0 + ny {
@@ -227,6 +229,8 @@ impl World {
     pub fn destroy_block_limit(&mut self, q: P, _drop: bool, limit: i32) -> bool {
         let old = self.get(q);
         if t().air[old as usize] { return false; }
+        // (Level.destroyBlock: Block.dropResources first - items only with block drops on, the capped env)
+        if _drop && self.drops_on { self.drop_block(q, old); }
         let destroyed = self.set_block_limit(q, 0, F_ALL, limit);
         if destroyed { rules::vibrations::emit_at(self, rules::vibrations::Ev::BlockDestroy, q, rules::vibrations::Ctx::state(old)); }
         destroyed

@@ -346,6 +346,13 @@ pub fn site_xz() -> (i32, i32) {
     (64, 64)
 }
 
+/// MCSIM_CAP=loose,scaffolding: the capped env (see run_until)
+pub fn cap_env() -> Option<(i64, i64)> {
+    let v = std::env::var("MCSIM_CAP").ok()?;
+    let p: Vec<i64> = v.split(',').map(|x| x.trim().parse().expect("MCSIM_CAP=loose,scaffolding")).collect();
+    Some((p[0], *p.get(1).unwrap_or(&64)))
+}
+
 pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, oracle: Oracle, events: Option<&str>) -> (Outcome, Oracle) {
     let t0 = std::time::Instant::now();
     let c0 = thread_cpu_ms();
@@ -405,8 +412,12 @@ pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, or
         let extra = content_item(id as u16);
         if extra != 0 { merge(&mut need, extra, per_state[id]); }
     }
-    let scaffold_count = (64i64 * 54 * 20).min(64 * 27 + target.blocks * 3 + 64 * target.sy as i64 * 2);
-    let tower_count = (64i64 * 54 * 20).min(64 * 27 + target.blocks * 3 + 64 * target.sy as i64 * 8);
+    let mut scaffold_count = (64i64 * 54 * 20).min(64 * 27 + target.blocks * 3 + 64 * target.sy as i64 * 2);
+    let mut tower_count = (64i64 * 54 * 20).min(64 * 27 + target.blocks * 3 + 64 * target.sy as i64 * 8);
+    // the capped env (MCB Builder's ladder runner, `cap`): MCSIM_CAP=loose,scaffolding puts that many temporary blocks in
+    // the chests (BuildRun.looseSupply / scaffoldingSupply) and turns block drops on (items.rs)
+    let cap = cap_env();
+    if let Some((l, t2)) = cap { scaffold_count = l; tower_count = t2; }
     let mut stacks: Vec<Stack> = Vec::new();
     add_stacks(&mut stacks, scaffold_item, scaffold_count);
     add_stacks(&mut stacks, tower_item, tower_count);
@@ -454,6 +465,8 @@ pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, or
     // MCB_SEED=k (from 2d9a193 on): the bot starts k blocks further along the front of the build. Nothing else changes,
     // but the whole run takes another course: the way to measure how much of a verdict is the build and how much is chance.
     let seed: i32 = if crate::rev::rev().a1 { std::env::var("MCB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0) } else { 0 };
+    // (MCB_DETRAND: DetRand.reset seeds DetRandHook's random from MCB_SEED)
+    if cap.is_some() { w.drops_on = true; w.drop_rng = crate::items::LegacyRandom::new(0x9E3779B97F4A7C15u64 as i64 ^ seed as i64); }
     let mut sim = Sim::new(w, ox as f64 + 0.5 + seed.rem_euclid(1.max(target.sx.min(12))) as f64, oy as f64, (oz - 2) as f64 + 0.5);
     // Env.pinSite(ox - marginX0, oz - depotDepth0, ox + sx + marginX0, oz + sz + 6, ox, oz - 2)
     {

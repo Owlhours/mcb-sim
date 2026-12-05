@@ -5,6 +5,7 @@ pub mod ckpt;
 pub mod fasthash;
 pub mod fastutil;
 pub mod geom;
+pub mod items;
 pub mod kinds;
 pub mod oracle;
 pub mod paths;

@@ -265,6 +265,17 @@ impl Player {
             self.frost_slow = (-0.05f32 * (self.ticks_frozen.min(140) as f32 / 140 as f32)) as f64;
         }
         if self.tick_count % 40 == 0 && self.ticks_frozen >= 140 { self.hurt(w, 1.0, 0.0); }
+        // ---- Player.aiStep: touching item entities (the capped env: drops) - ItemEntity.playerTouch
+        if self.health > 0.0 && !w.items.is_empty() {
+            let area = self.bb.inflate3(1.0, 0.5, 1.0);
+            for k in 0..w.items.len() {
+                let e = &w.items[k];
+                if e.removed || e.pickup_delay != 0 || !e.bb().intersects(&area) { continue; }
+                let (it, n) = (e.item, e.count);
+                let left = self.inventory_add(it, n);
+                if left < n { w.items[k].count = left; if left == 0 { w.items[k].removed = true; } }
+            }
+        }
         // ---- Player.tick tail: updatePlayerPose
         self.update_pose(w);
         // ---- ServerPlayer.doTick: foodData.tick
@@ -822,6 +833,22 @@ impl Player {
     // ------------------------------------------------------------------ inventory
     pub fn count(&self, item: u16) -> i32 {
         self.inv.iter().filter(|s| s.count > 0 && s.item == item).map(|s| s.count as i32).sum()
+    }
+    /// Inventory.add (no offhand): first the selected slot, then any slot with room for the same item, then a free slot;
+    /// what is left over
+    pub fn inventory_add(&mut self, item: u16, mut n: u8) -> u8 {
+        let max = crate::items::max_stack(item) as u8;
+        loop {
+            let before = n;
+            let room = |s: &crate::world::Stack| s.count > 0 && s.item == item && s.count < max;
+            let slot = if room(&self.inv[self.selected]) { Some(self.selected) } else { (0..36).find(|&i| room(&self.inv[i])).or_else(|| (0..36).find(|&i| self.inv[i].count == 0)) };
+            let Some(i) = slot else { break };
+            if self.inv[i].count == 0 { self.inv[i].item = item; }
+            let d = n.min(max - self.inv[i].count);
+            self.inv[i].count += d; n -= d;
+            if n == 0 || n >= before { break; }
+        }
+        n
     }
     pub fn free_slots(&self) -> i32 { self.inv.iter().filter(|s| s.count == 0).count() as i32 }
     pub fn consume_held(&mut self) {

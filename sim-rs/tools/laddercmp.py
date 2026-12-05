@@ -38,9 +38,11 @@ KEYS = ['status', 'ticks', 'placed', 'missing', 'wrong', 'leftover', 'scaf', 'le
 def main():
     a = [x for x in sys.argv[1:] if not x.startswith('--')]
     j = load_java(a[0].split(',')); s = load_sim(a[1])
-    n = ag = ex = 0; diffs = []
+    n = ag = ex = 0; diffs = []; wall = []
     for h, jr in j.items():
         if jr is None or h not in s: continue
+        # (the Java runner's wall-clock limit: no tick count to match; listed apart)
+        if jr['status'] == 'wall limit': wall.append(h); continue
         sr = s[h]; n += 1
         if jr['pass_'] == sr['pass_']: ag += 1
         if jr['pass_'] == sr['pass_'] and all(jr[k] == sr[k] for k in KEYS): ex += 1
@@ -49,6 +51,6 @@ def main():
         for h, jr, sr in diffs:
             d = ' '.join(f"{k}={jr[k]}/{sr[k]}" for k in ['pass_'] + KEYS if jr[k] != sr[k])
             print(h[:8], f"blocks={jr['blocks']}", d)
-    print(f"{n} builds: verdict {ag}/{n}, exact {ex}/{n}" + (f" (java rows without sim row: {sum(1 for h in j if j[h] and h not in s)})"))
+    print(f"{n} builds: verdict {ag}/{n}, exact {ex}/{n}" + (f" (java rows without sim row: {sum(1 for h in j if j[h] and h not in s)})") + (f"; Java wall-clock limit (not compared): {' '.join(h[:8] for h in wall)}" if wall else ""))
 
 main()
