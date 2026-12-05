@@ -1,7 +1,7 @@
 //! The bot: action primitives on the world (with their tick costs) and the baseline policy, a coarse equivalent of
 //! A's bot (`sim-rs/sim/src/bot`): order of work, stance choice, scaffold columns, trips, put-off cells, clean-up.
 use crate::nav::*;
-use crate::prep::{C_EXEMPT, C_SECONDARY, C_UNPLACEABLE, Build, Pal, C2_FLOATS, C2_FULL, C2_STURDY, C_CLICK, C_GRAVITY, C_INTERACT, C_LATE, C_SOLID, NO_TAB, TAB_BYTES};
+use crate::prep::{C2_WEB, C_EXEMPT, C_SECONDARY, C_UNPLACEABLE, Build, Pal, C2_FLOATS, C2_FULL, C2_STURDY, C_CLICK, C_GRAVITY, C_INTERACT, C_LATE, C_SOLID, NO_TAB, TAB_BYTES};
 use crate::world::*;
 
 pub const TICK_LIMIT: u64 = 48 * 3600 * 20;
@@ -153,9 +153,30 @@ pub struct Policy {
     /// `escape` (A's step: an enclosed bot breaks a block), which is charged as one block broken and put back
     pub shut_in: bool,
     pub escape: bool,
+    /// micro (2026-12): ANYFACE - a click needs reach only: no face toward the eye, no line of sight (placing, breaking)
+    pub anyface: bool,
+    /// micro: DEPOT_PACE - a depot build of this many target cells or more counts as behind its pace from the start, which
+    /// turns on the pace-gated speed-ups (NEAR_CLEAN, COVER_TOUR, ROPE_FAR ...); 0 = never
+    pub pace_min: u64,
+    /// micro: NEAR_CLEAN - (behind pace) the clean-up takes the cheapest column foot next: blocks to walk plus 4 a level
+    /// below the highest foot, not the highest wherever it stands
+    pub near_clean: bool,
+    /// micro: COVER_TOUR - (behind pace, main pass) before each pick, a walk (nothing new put up) to the spot within 4
+    /// across and 3 up or down that serves the most cells now (8 a cell less 4 a block of way, at least 3 cells), and a sweep there
+    pub cover: bool,
+    /// micro: WINGS - walkway moves (scaffolding put out sideways from a column top, up to 6) in the main pass
+    /// 0 off, 1 only in a build behind its pace (Java WALK_WAY, q3c), 2 every build (WINGS)
+    pub wings: u8,
+    /// micro: FASTTOWER - column pieces one a tick from inside the column: a tower move is `t_tower_fast` ticks shorter
+    pub fasttower: bool,
+    /// micro: ATTACHFIRST - the pick's penalty (tenths) for a cell with nothing to attach to that a cell of the build
+    /// still to come beside or below will give support, with at least 3 empty levels under it; 0 = off
+    pub attach_pen: i32,
+    /// micro: the end game's order of passes and its EG_CAP stop (`--old-eg`: fastsim's 11-20 order)
+    pub eg_micro: bool,
 }
 impl Default for Policy {
-    fn default() -> Policy { Policy { reach_plan: 415, reach: 450, face_reach: true, sweep_all: true, seed: 0, search_base: 24, search_per_cell: 4, virtual_routes: true, fetch_scaffold: true, slots: false, wide_retry: false, chain_retry: false, sweep: true, thin_below: true, fail: true, sturdy_floor: true, a_routes: 0, a_place: 0, pick_dy: 4, self_place: true, pick_uncarried: 4000, pick_near: 0, level: 0, strict_helpers: false, orphan: true, close: true, chain: true, shut_in: false, escape: true, strips: 0, strip_tick10: 10, strip_floor: true, strip_min: 8, ledger: false, forced_mine: true, lean_full: true, rope: true, free_climb: true, col_max: usize::MAX, search_dy: true, caps: true, bridge_tgt: true, sturdy_base: true, clean_budget: 2000, clean_towers: true, clean_climb: false, clean_own: false, clean_near: false, clean_again: true, clean_passes: 50, retry_budget: 0 } }
+    fn default() -> Policy { Policy { reach_plan: 415, reach: 450, face_reach: true, sweep_all: true, seed: 0, search_base: 24, search_per_cell: 4, virtual_routes: true, fetch_scaffold: true, slots: false, wide_retry: false, chain_retry: false, sweep: true, thin_below: true, fail: true, sturdy_floor: true, a_routes: 0, a_place: 0, pick_dy: 4, self_place: true, pick_uncarried: 4000, pick_near: 0, level: 0, strict_helpers: true, orphan: true, close: true, chain: true, shut_in: false, escape: true, strips: 0, strip_tick10: 10, strip_floor: true, strip_min: 8, ledger: false, forced_mine: true, lean_full: true, rope: true, free_climb: true, col_max: usize::MAX, search_dy: true, caps: true, bridge_tgt: true, sturdy_base: true, clean_budget: 2000, clean_towers: true, clean_climb: false, clean_own: false, clean_near: false, clean_again: true, clean_passes: 50, retry_budget: 0, anyface: true, pace_min: 1000, near_clean: true, cover: true, wings: 2, fasttower: true, attach_pen: 10000, eg_micro: true } }
 }
 
 #[derive(Default, Debug, Clone)]
@@ -192,7 +213,7 @@ pub struct Stats {
     pub cleanup_ticks: u64,
     /// scaffolding by source: cost-table towers, searched towers, bridging, helper blocks
     pub sc: [u64; 5],
-    pub mvh: [u64; 8],
+    pub mvh: [u64; 9],
     /// scaffolding placed by the end of the main pass, and in the clean-ups
     pub ph: [u64; 2],
     /// trips by cause: material out, loose blocks low, a way needing scaffolding
@@ -209,6 +230,12 @@ pub struct Stats {
     pub walk_kind: [u64; 4],
     /// blocks of the rope taken down, and the ticks for it
     pub rope_undone: u64, pub rope_ticks: u64,
+    /// (COVER_TOUR) walks of the tour, cells its sweeps placed
+    pub cover_moves: u64, pub cover_placed: u64,
+    /// (WINGS) walkway pieces put out
+    pub wings: u64,
+    /// clean-up pieces taken, and the sum of their heights
+    pub clean_visits: u64, pub clean_ysum: u64,
 }
 
 pub struct Bot<'a> {
@@ -282,6 +309,13 @@ pub struct Bot<'a> {
     chain_now: bool,
     /// (replay) A's reason for giving up a cell -> what fastsim would do: counts
     pub q2: std::collections::BTreeMap<String, u64>,
+    /// (COVER_TOUR) spots that served nothing, and the tick until which they are not tried again
+    cover_dud: Vec<(u32, u64)>,
+    cover_buf: Vec<(i32, i32, u32, u64)>,
+    /// a way must be found by the search (the cover tour's walks): none from the cost table
+    no_virt: bool,
+    /// (WEB_LATE) the end game's first clean-up is over: cobwebs may go in
+    webs_too: bool,
 }
 
 /// (diagnostic) FS_VTRACE: one stderr line per cost-table way.
@@ -289,7 +323,8 @@ fn vtrace() -> bool { static V: std::sync::OnceLock<bool> = std::sync::OnceLock:
 
 impl<'a> Bot<'a> {
     #[inline(never)]
-    pub fn new(b: &'a Build, pol: Policy, costs: Costs, time: Times) -> Bot<'a> {
+    pub fn new(b: &'a Build, pol: Policy, costs: Costs, mut time: Times) -> Bot<'a> {
+        if pol.fasttower { time.mv[TOWER_UP as usize] = time.mv[TOWER_UP as usize].saturating_sub(time.tower_fast); }
         let w = World::new(b);
         let mut nav = Nav::new();
         nav.costs = costs;
@@ -307,7 +342,7 @@ impl<'a> Bot<'a> {
         let c = (w.oz - 2) * w.nx + sx;
         Bot { oracle: None, dirty: Vec::new(), last_a: (0, 0, 0, 0), last_path: String::new(), no_trip: false, phlog: Vec::new(), n_blocked: 0, nav, time, b, pol, c, y: 1, ticks: 0, max_ticks: TICK_LIMIT, inv: vec![0; b.n_items], stock, need: vec![0; b.n_items], need_order: Vec::new(), next: vec![NONE; ncol], all_next: vec![0; ncol],
             elig: vec![0; ncol.div_ceil(64) + 1], att: vec![0; ncol.div_ceil(64) + 1], car: vec![0; ncol.div_ceil(64) + 1], cls: [vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1]], clt: [vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1], vec![0; ncol.div_ceil(64) + 1]], n_good: 0, stale: Vec::new(), n_elig: 0, deferred: Vec::new(), chg: vec![0; ncol], bsig: vec![0; ncol], tries: vec![0; ncol], blocked: vec![0; ncol.div_ceil(64) + 1], blocked_cols: Vec::new(), tower_feet: Vec::new(), loose_list: Vec::new(), rope: Vec::new(), cap_next: None, cleaning_now: false, bad_stand: Vec::new(), ring,
-            scaffold_trips: 0, tower_trips: 0, main_done: false, late_too: false, broken_out: Vec::new(), no_new: false, mend_only: false, status: "done", st: Stats::default(), trace: false, dbg: [0; 6], virt: None, helper_base: None, eye_off: (0, 0), chain_now: false, q2: Default::default(), w }
+            scaffold_trips: 0, tower_trips: 0, main_done: false, late_too: false, broken_out: Vec::new(), no_new: false, mend_only: false, status: "done", st: Stats::default(), trace: false, dbg: [0; 6], virt: None, helper_base: None, eye_off: (0, 0), chain_now: false, q2: Default::default(), cover_dud: Vec::new(), cover_buf: Vec::new(), no_virt: false, webs_too: false, w }
     }
 
     #[inline(always)]
@@ -413,6 +448,21 @@ impl<'a> Bot<'a> {
         self.w.clickable(c, y - 1) || self.w.clickable(c - 1, y) || self.w.clickable(c + 1, y) || self.w.clickable(c - nx, y) || self.w.clickable(c + nx, y) || self.w.clickable(c, y + 1)
     }
 
+    /// (ATTACHFIRST, Java `laterAttach` and `airBelow`) a cell of the build still to come beside or below the cell, and
+    /// at least 3 empty levels under it
+    fn later_attach(&self, c: usize, y: usize) -> bool {
+        let nx = self.w.nx;
+        let mut any = false;
+        for (n, ny) in [(c - 1, y), (c + 1, y), (c - nx, y), (c + nx, y), (c, y - 1)] {
+            if self.w.get(NEED, n, ny) && self.w.pal_at(n, ny).class & C_SOLID != 0 { any = true; break; }
+        }
+        if !any { return false; }
+        let mut k = 0;
+        let mut yy = y - 1;
+        while yy >= 1 && k < 3 && !self.w.get(SOLID, c, yy) && !self.w.get(TOWER, c, yy) { k += 1; yy -= 1; }
+        k >= 3
+    }
+
     /// A's `pick_next`: the eligible column whose next cell is nearest (with A's penalties). Costs are in tenths:
     /// 10 per column of distance, 4 per layer, +600 and 20 per layer up when nothing stands beside the cell,
     /// +4000 when its material is not carried.
@@ -465,6 +515,7 @@ impl<'a> Bot<'a> {
                 if this.blocked[c >> 6] >> (c & 63) & 1 != 0 && this.bsig[c] == this.sig(c) { return; }
                 if kind == 1 { cost += 20 * (y - by).max(0); }
                 else if kind == 2 && !this.attached(c, y as usize) { cost += 600 + 20 * (y - by).max(0); }
+                if kind != 0 && this.pol.attach_pen > 0 && (kind == 1 || !this.attached(c, y as usize)) && this.later_attach(c, y as usize) { cost += this.pol.attach_pen; }
                 if cost >= *best_cost { return; }
                 if kind != 2 && this.inv[this.w.pal_at(c, y as usize).item as usize] == 0 { stale.push(c as u32); return; }
                 *best_cost = cost;
@@ -547,7 +598,7 @@ impl<'a> Bot<'a> {
             // clicked on, is near the floor of its own cell and can be seen from a block lower; 2026-11-18)
             let thin = if dy < 0 && self.pol.thin_below && !w.get(SOLID, n, ny) && !w.get(TOWER, n, ny) { 48 } else { 0 };
             let (fx, fy, fz) = (cx + 32 * dx, cy + 32 * dy - thin, cz + 32 * dz);
-            if (fx - ex) * dx + (fy - ey) * dy + (fz - ez) * dz <= 0 { continue; }
+            if !self.pol.anyface && (fx - ex) * dx + (fy - ey) * dy + (fz - ez) * dz <= 0 { continue; }
             let (vx, vy, vz) = (fx - ex, fy - ey, fz - ez);
             // A aims at points across the whole face (0.04 to 0.96 of the way, `placing.rs` INSIDE) and its reach runs
             // to the point aimed at, less 0.05: the nearest point of the face counts (2026-11-19; `--centre-reach`:
@@ -564,6 +615,8 @@ impl<'a> Bot<'a> {
                 let fm = mask >> (FACE_OF[d] * 8);
                 if if vx == 0 && vz == 0 { fm & 0xff == 0 } else { fm >> yaw_bin(vx, vz) & 1 == 0 } { continue; }
             }
+            // (ANYFACE: reach to the nearest point of the face is all it takes)
+            if self.pol.anyface { return true; }
             // line of sight to a point just inside the cell: the middle of the face, else one of its four quarters
             // (with the face's reach: the nearest point first, and only points within reach)
             let mut clear = false;
@@ -626,7 +679,7 @@ impl<'a> Bot<'a> {
             let sneak = inter || sneak_only;
             let ey = if inter && !sneak_only { ey - 22 } else { ey };
             let (fx, fy, fz) = (cx + 32 * dx, cy + 32 * dy, cz + 32 * dz);
-            if (fx - ex) * dx + (fy - ey) * dy + (fz - ez) * dz <= 1 { continue; }
+            if !self.pol.anyface && (fx - ex) * dx + (fy - ey) * dy + (fz - ez) * dz <= 1 { continue; }
             let face = FACE_OF[d] as usize;
             for q in 1..5 {
                 let (oa, ob) = QUAD[q];
@@ -644,6 +697,7 @@ impl<'a> Bot<'a> {
                 let pc = (((pitch + 80.0) / 20.0 + 0.5).floor() as i32).clamp(0, 8) as usize;
                 let idx = (((face * 4 + qd) * 32 + yc) * 9 + pc) * 2 + sneak as usize;
                 if tab[idx >> 3] >> (idx & 7) & 1 == 0 { continue; }
+                if self.pol.anyface { return true; }
                 let (px, py, pz) = (vx - 6 * dx, vy - 6 * dy, vz - 6 * dz);
                 let mut free = true;
                 for k in 1..8 {
@@ -668,6 +722,7 @@ impl<'a> Bot<'a> {
         let (px, py, pz) = (tx * 64 + 32 - ex, y as i32 * 64 + 32 - ey, tz * 64 + 32 - ez);
         let reach = self.pol.reach * 64 / 100;
         if px * px + py * py + pz * pz > reach * reach { return false; }
+        if self.pol.anyface { return true; }
         for k in 1..8 {
             let (qx, qy, qz) = ((ex + ((px * k) >> 3)) >> 6, (ey + ((py * k) >> 3)) >> 6, (ez + ((pz * k) >> 3)) >> 6);
             let qc = (qz * nx + qx) as usize;
@@ -740,6 +795,14 @@ impl<'a> Bot<'a> {
                     self.st.scaffold_placed += 1; self.st.sc[1] += 1;
                     if !self.w.get(TOWER, c, y - 2) { self.st.sc[4] += 1; self.tower_feet.push(cell_id(c, y - 1)); }
                 }
+                WING => {
+                    self.w.set(TOWER, c, y - 1);
+                    self.w.set(CLICK, c, y - 1); self.click_changed(c, y - 1);
+                    self.inv[IT_TOWER] = self.inv[IT_TOWER].saturating_sub(1);
+                    self.st.scaffold_placed += 1; self.st.sc[1] += 1; self.st.wings += 1;
+                    let d = self.w.hang.get(&cell_id(id_c(from), id_y(from) - 1)).copied().unwrap_or(0);
+                    self.w.hang.insert(cell_id(c, y - 1), d + 1);
+                }
                 BRIDGE => {
                     self.w.set(LOOSE, c, y - 1);
                     self.w.set(SOLID, c, y - 1);
@@ -791,7 +854,8 @@ impl<'a> Bot<'a> {
         // (A, `go_to_travel`: a way that needs more scaffolding than is carried sends the bot to the chests first)
         let fetch = self.pol.fetch_scaffold && !self.no_trip;
         let lim = if self.cleaning_now && self.pol.clean_budget > 0 { self.pol.clean_budget } else { self.pol.search_base + self.pol.search_per_cell * (manh + if self.pol.search_dy { (y as i32 - self.y as i32).unsigned_abs() } else { 0 }) };
-        let o = Opts { budget: budget.min(lim), towers: towers && !self.no_new && (self.inv[IT_TOWER] > 0 || (fetch && self.stock[IT_TOWER] > 0)), bridges: towers && !self.no_new && self.inv[IT_LOOSE] > 0, mine: _mine && self.pol.forced_mine, sturdy: self.pol.sturdy_floor && self.pol.sturdy_base && self.b.sturdy_known };
+        let o = Opts { budget: budget.min(lim), towers: towers && !self.no_new && (self.inv[IT_TOWER] > 0 || (fetch && self.stock[IT_TOWER] > 0)), bridges: towers && !self.no_new && self.inv[IT_LOOSE] > 0, mine: _mine && self.pol.forced_mine, sturdy: self.pol.sturdy_floor && self.pol.sturdy_base && self.b.sturdy_known,
+            wings: (self.pol.wings == 2 || (self.pol.wings == 1 && self.behind_pace())) && towers && !self.no_new && !self.main_done && !self.cleaning_now && self.inv[IT_TOWER] > 0 };
         self.virt = None;
         let next: &[i16] = if self.pol.bridge_tgt { if self.main_done { &self.all_next } else { &self.next } } else { &[] };
         let mut found = self.nav.search_in(&self.w, next, cell_id(self.c, self.y), cell_id(c, y), o);
@@ -853,7 +917,7 @@ impl<'a> Bot<'a> {
             }
             return true;
         }
-        if !self.pol.virtual_routes { return false; }
+        if !self.pol.virtual_routes || self.no_virt { return false; }
         let mut extra = 0;
         if self.pol.a_routes != 0 && self.pol.a_routes < 9 && self.oracle.is_some() {
             match self.ask_a(c, y, towers, false) {
@@ -1350,6 +1414,133 @@ impl<'a> Bot<'a> {
     /// they are not - the pick takes the nearest cell, which often cannot be clicked from here, and the bot walked away
     /// from cells it could have placed: 2.45 cells a stance against A's 3.36 on `small`; `--sweep-waiting` gives the old
     /// rule). `not`: the cell being gone to.
+    /// (COVER_TOUR) the cells any spot of this tour step could serve: the next cell of an eligible column within 8 of the
+    /// bot, 7 below to 8 above its feet, still to do, its material carried, not waiting with nothing changed.
+    fn cover_cells(&self, out: &mut Vec<(i32, i32, u32, u64)>) {
+        let nx = self.w.nx as i32;
+        let (bx, bz) = self.xz(self.c);
+        let by = self.y as i32;
+        let (x0, x1, z0, z1) = (self.w.ox as i32, (self.w.ox + self.w.sx) as i32, self.w.oz as i32, (self.w.oz + self.w.sz) as i32);
+        for z in (bz - 8).max(z0)..=(bz + 8).min(z1 - 1) {
+            for x in (bx - 8).max(x0)..=(bx + 8).min(x1 - 1) {
+                let m = (z * nx + x) as usize;
+                if self.elig[m >> 6] >> (m & 63) & 1 == 0 { continue; }
+                let y = self.next[m];
+                if y == NONE || y as i32 > by + 8 || (y as i32) < by - 7 { continue; }
+                let y = y as usize;
+                if !self.w.get(NEED, m, y) || self.w.get(SOLID, m, y) || self.w.get(TOWER, m, y) { continue; }
+                let p = self.w.pal_at(m, y);
+                if self.inv[p.item as usize] == 0 { continue; }
+                if p.class & C_GRAVITY != 0 && !self.w.get(SOLID, m, y - 1) { continue; }
+                if self.blocked[m >> 6] >> (m & 63) & 1 != 0 && self.bsig[m] == self.sig(m) { continue; }
+                out.push((x, z, cell_id(m, y), p.mask));
+            }
+        }
+    }
+
+    /// (COVER_TOUR, Java `coverAt`) of `cells`, those a click from a stand at (`sc`, `sy`) would place now: within 4
+    /// columns, 4 below to 5 above the feet, in reach and with a face to click. Stops at `cap`.
+    /// `need`: a count below it does not matter (0 is returned as soon as it cannot be reached).
+    fn cover_at(&self, cells: &[(i32, i32, u32, u64)], sc: usize, sy: usize, cap: u32, need: u32, sel: &mut Vec<u32>) -> u32 {
+        let (sx, sz) = self.xz(sc);
+        let (ex, ey, ez) = (sx * 64 + 32, sy as i32 * 64 + 104, sz * 64 + 32);
+        let r = self.pol.reach * 64 / 100 + 58;
+        sel.clear();
+        for (k, &(x, z, id, _)) in cells.iter().enumerate() {
+            if (x - sx).abs() > 4 || (z - sz).abs() > 4 { continue; }
+            let (m, y) = (id_c(id), id_y(id));
+            if y as i32 > sy as i32 + 5 || (y as i32) < sy as i32 - 4 { continue; }
+            if m == sc && (y == sy || y == sy + 1) { continue; }
+            let (cx, cy, cz) = (x * 64 + 32 - ex, y as i32 * 64 + 32 - ey, z * 64 + 32 - ez);
+            if cx * cx + cy * cy + cz * cz > r * r { continue; }
+            sel.push(k as u32);
+        }
+        if (sel.len() as u32) < need { return 0; }
+        let mut n = 0;
+        let mut left = sel.len() as u32;
+        for &k in sel.iter() {
+            let (_, _, id, mask) = cells[k as usize];
+            left -= 1;
+            if self.can_click(sc, sy, id_c(id), id_y(id), self.pol.reach, (0, 0, 0), mask) { n += 1; if n >= cap { return n; } }
+            if n + left < need { return 0; }
+        }
+        n
+    }
+
+    /// (COVER_TOUR, Java `coverTour`) one step of the tour; true when cells were placed at the spot gone to.
+    #[inline(never)]
+    fn cover_tour(&mut self) -> bool {
+        if !(self.pol.cover && !self.main_done && self.behind_pace()) { return false; }
+        self.sweep_here(usize::MAX);
+        let now = self.ticks;
+        self.cover_dud.retain(|&(_, t)| t > now);
+        let nx = self.w.nx as i32;
+        let (bx, bz) = self.xz(self.c);
+        let by = self.y as i32;
+        let (x0, x1, z0, z1) = (self.w.ox as i32 - 2, (self.w.ox + self.w.sx) as i32 + 2, self.w.oz as i32 - 2, (self.w.oz + self.w.sz) as i32 + 2);
+        let mut cells = std::mem::take(&mut self.cover_buf);
+        cells.clear();
+        self.cover_cells(&mut cells);
+        let mut cands: [(i32, u32); 3] = [(i32::MIN, 0); 3];
+        let mut nc = 0;
+        let mut sel: Vec<u32> = Vec::new();
+        if cells.len() >= 3 {
+        for sy in (by - 3).max(1)..=(by + 3).min(self.w.ny as i32 - 3) {
+            for sz in (bz - 4).max(z0)..=(bz + 4).min(z1) {
+                for sx in (bx - 4).max(x0)..=(bx + 4).min(x1) {
+                    if sx == bx && sy == by && sz == bz { continue; }
+                    let q = (sz * nx + sx) as usize;
+                    let sy = sy as usize;
+                    if !self.w.standable(q, sy) { continue; }
+                    // (no stand on a piece of the bot's own)
+                    if self.w.get(TOWER, q, sy - 1) || self.w.get(LOOSE, q, sy - 1) { continue; }
+                    let id = cell_id(q, sy);
+                    if self.is_bad(q, sy) || self.cover_dud.iter().any(|&(d, _)| d == id) { continue; }
+                    let e = (sx - bx).abs().max((sz - bz).abs()) + 2 * (sy as i32 - by).max(0) + (by - sy as i32).max(0);
+                    // (a spot that cannot beat the third best kept, or serve 3, is not counted out)
+                    let need = if nc >= 3 { ((cands[2].0 + 4 * e) / 8 + 1).max(3) as u32 } else { 3 };
+                    if need > 64 { continue; }
+                    let n = self.cover_at(&cells, q, sy, 64, need, &mut sel);
+                    if n < 3 { continue; }
+                    let score = 8 * n as i32 - 4 * e;
+                    if nc >= 3 && score <= cands[2].0 { continue; }
+                    let mut p = nc.min(2);
+                    while p > 0 && cands[p - 1].0 < score { if p < 3 { cands[p] = cands[p - 1]; } p -= 1; }
+                    cands[p] = (score, id);
+                    if nc < 3 { nc += 1; }
+                }
+            }
+        }
+        }
+        self.cover_buf = cells;
+        for j in 0..nc {
+            let id = cands[j].1;
+            let (q, sy) = (id_c(id), id_y(id));
+            self.no_virt = true;
+            let found = self.route(q, sy, 4000, false, false);
+            self.no_virt = false;
+            if !found { continue; }
+            let st = Stance { c: q, y: sy, kind: StanceKind::Natural };
+            self.st.cover_moves += 1;
+            if self.pol.fail && self.walk_fails(&st, 0, 0) { self.cover_dud.push((id, now + 20000)); return false; }
+            if self.undo_rope() && !(q == self.c && sy == self.y) {
+                self.no_virt = true;
+                let found = self.route(q, sy, 4000, false, false);
+                self.no_virt = false;
+                if !found { self.cover_dud.push((id, now + 20000)); return false; }
+            }
+            self.travel();
+            self.ticks += self.time.arrive as u64;
+            let p0 = self.st.placed;
+            self.sweep_here(usize::MAX);
+            let got = self.st.placed - p0;
+            self.st.cover_placed += got;
+            if got == 0 { self.cover_dud.push((id, now + 20000)); return false; }
+            return true;
+        }
+        false
+    }
+
     #[inline(never)]
     fn sweep_here(&mut self, not: usize) {
         let nx = self.w.nx as isize;
@@ -1690,7 +1881,7 @@ impl<'a> Bot<'a> {
                 let (m, yy) = ((c as isize + dc) as usize, (y as isize + dy) as usize);
                 if !self.w.get(DEFER, m, yy) { continue; }
                 let p = self.w.pal_at(m, yy);
-                if (p.class & C_LATE != 0 && !self.late_too) || self.inv[p.item as usize] == 0 { continue; }
+                if (p.class & C_LATE != 0 && !self.late_too) || (p.class2 & C2_WEB != 0 && !self.webs_too) || self.inv[p.item as usize] == 0 { continue; }
                 match self.do_cell(m, yy) {
                     SKIP_R => { self.w.clear(DEFER, m, yy); self.st.skipped += 1; }
                     // (A does not go on from a cell placed this way; before 2026-11-18 fastsim did)
@@ -2013,6 +2204,7 @@ impl<'a> Bot<'a> {
             let (c, y) = (id_c(cells[k]), id_y(cells[k]));
             if !self.w.get(DEFER, c, y) { continue; }
             if !self.late_too && self.w.pal_at(c, y).class & C_LATE != 0 { continue; }
+            if !self.webs_too && self.w.pal_at(c, y).class2 & C2_WEB != 0 { continue; }
             match self.do_cell(c, y) {
                 SKIP_R => { self.w.clear(DEFER, c, y); self.st.skipped += 1; }
                 PLACED_R => if self.pol.chain_retry { self.retry_neighbours(c, y) },
@@ -2114,18 +2306,33 @@ impl<'a> Bot<'a> {
         feet.dedup();
         let top_of = |w: &World<'_>, id: u32| -> usize { let mut y = id_y(id); while w.get(TOWER, id_c(id), y + 1) { y += 1; } y };
         feet.sort_by_key(|&id| std::cmp::Reverse(top_of(&self.w, id)));
+        let near = self.pol.near_clean && self.behind_pace();
         let mut left: Vec<u32> = Vec::new();
-        for &id in &feet {
+        let mut fi = 0;
+        while fi < feet.len() {
+            if near {
+                // (NEAR_CLEAN: the cheapest next: blocks to walk + 4 a level below the highest foot left)
+                let (bx, bz) = self.xz(self.c);
+                let ymax = feet[fi..].iter().map(|&f| id_y(f)).max().unwrap();
+                let mut best = fi; let mut bc = i64::MAX;
+                for j in fi..feet.len() {
+                    let (x, z) = self.xz(id_c(feet[j]));
+                    let cst = ((x - bx).abs() + (z - bz).abs()) as i64 + 4 * (ymax - id_y(feet[j])) as i64;
+                    if cst < bc { bc = cst; best = j; }
+                }
+                feet.swap(fi, best);
+            }
+            let id = feet[fi]; fi += 1;
             let (c, y) = (id_c(id), id_y(id));
             if !self.w.get(TOWER, c, y) { continue; }
             let (tc0, sc1, mv0, vr0, nf) = (self.ticks, self.st.scaffold_placed, self.st.mvh, self.st.virtual_routes, self.tower_feet.len());
             let ok = self.break_at(c, y, true, towers, mine) || (mine && self.forced_break(c, y));
             if vtrace() { let (x, z) = self.w.xz(c); eprintln!("CF {} {} {} {} {} ok={} ticks={} put={} virt={} mv={:?}", x as i64 - self.w.ox as i64, y as i64 - 1, z as i64 - self.w.oz as i64, top_of(&self.w, id) + 1 - y, mine as u8, ok as u8, self.ticks - tc0, self.st.scaffold_placed - sc1, self.st.virtual_routes - vr0, (0..8).map(|k| self.st.mvh[k] - mv0[k]).collect::<Vec<_>>()); }
             if ok {
-                let mut yy = y;
-                while self.w.get(TOWER, c, yy) { self.w.clear(TOWER, c, yy); self.w.clear(CLICK, c, yy); self.click_changed(c, yy); yy += 1; }
+                self.clean_charge(y);
+                let k = self.collapse(c, y);
                 // (fitted: the time goes with the pieces of the column, which come down one after another)
-                self.ticks += self.time.break_tower as u64 * (yy - y) as u64;
+                self.ticks += self.time.break_tower as u64 * k;
                 took += 1;
             } else { left.push(id); }
             // (clean_own) the columns the way here put up come down again at once, while the bot is still there (A's
@@ -2170,6 +2377,7 @@ impl<'a> Bot<'a> {
         for &id in &loose {
             let (c, y) = (id_c(id), id_y(id));
             if self.break_at(c, y, false, false, mine) || self.break_at(c, y, false, true, mine) || (mine && self.forced_break(c, y)) {
+                self.clean_charge(y);
                 self.w.clear(LOOSE, c, y);
                 self.w.clear(SOLID, c, y);
                 self.w.clear(CLICK, c, y); self.click_changed(c, y);
@@ -2180,6 +2388,42 @@ impl<'a> Bot<'a> {
         self.loose_list = left;
         self.st.cleanup_ticks += self.ticks - t0;
         self.st.ph[1] += self.st.scaffold_placed - sc0;
+    }
+
+    /// micro: DEPOT_PACE (Java `behindPace` for depot builds): a build this big counts as behind its pace from the start
+    fn behind_pace(&self) -> bool { self.pol.pace_min > 0 && self.b.blocks as u64 >= self.pol.pace_min }
+
+    /// A column broken at its foot (`c`, `y`): the pieces above come down, and with them the walkway pieces hanging on
+    /// it (and what stands on those). Returns the pieces that came down.
+    fn collapse(&mut self, c: usize, y: usize) -> u64 {
+        let nx = self.w.nx;
+        let mut stack = vec![cell_id(c, y)];
+        let mut k = 0u64;
+        while let Some(id) = stack.pop() {
+            let (c, y) = (id_c(id), id_y(id));
+            if !self.w.get(TOWER, c, y) { continue; }
+            self.w.clear(TOWER, c, y); self.w.clear(CLICK, c, y); self.click_changed(c, y);
+            self.w.hang.remove(&id);
+            k += 1;
+            if self.w.get(TOWER, c, y + 1) { stack.push(cell_id(c, y + 1)); }
+            if !self.w.hang.is_empty() {
+                for n in [c - 1, c + 1, c - nx, c + nx] { let nid = cell_id(n, y); if self.w.get(TOWER, n, y) && self.w.hang.contains_key(&nid) { stack.push(nid); } }
+            }
+        }
+        k
+    }
+
+    /// (fitted to Java micro's end game) a piece taken in the clean-up: a fixed charge, and a charge a level of its height
+    /// (the walks up the build and down again that fastsim's ways leave out)
+    fn clean_charge(&mut self, y: usize) {
+        self.st.clean_visits += 1; self.st.clean_ysum += y as u64;
+        self.ticks += self.time.clean_visit as u64 + (self.time.clean_dy as u64 * y as u64) / 10;
+    }
+
+    fn standing_pieces(&self) -> u64 {
+        let mut n = 0u64;
+        for &id in &self.tower_feet { let (c, mut y) = (id_c(id), id_y(id)); while self.w.get(TOWER, c, y) { n += 1; y += 1; } }
+        n + self.loose_list.iter().filter(|&&id| self.w.get(LOOSE, id_c(id), id_y(id))).count() as u64
     }
 
     fn scaffold_standing(&self) -> bool { !self.tower_feet.is_empty() || !self.loose_list.is_empty() }
@@ -2202,6 +2446,7 @@ impl<'a> Bot<'a> {
         let mut out_of_time = false;
         loop {
             if self.time_short() { out_of_time = true; break; }
+            if self.cover_tour() { continue; }
             let Some((c, y)) = self.pick_next() else { if self.flush_blocked() { continue; } break };
             let (t0, tr0, p0) = (self.ticks, self.st.trip_ticks, self.st.placed);
             let plain = self.strip_kind(self.w.pal_at(c, y));
@@ -2226,18 +2471,34 @@ impl<'a> Bot<'a> {
             let under = if y0 <= 1 { 'g' } else if self.w.get(TOWER, c, y0 - 1) { 't' } else if self.w.get(LOOSE, c, y0 - 1) { 'l' } else if self.w.get(PLACED, c, y0 - 1) { 'b' } else { '?' };
             let (x, z) = self.w.xz(c); eprintln!("FT {} {} {} {} {}", x as i64 - self.w.ox as i64, y0 as i64 - 1, z as i64 - self.w.oz as i64, y - y0, under); }
           for &id in &self.loose_list { if self.w.get(LOOSE, id_c(id), id_y(id)) { let (x, z) = self.w.xz(id_c(id)); eprintln!("FL {} {} {}", x as i64 - self.w.ox as i64, id_y(id) as i64 - 1, z as i64 - self.w.oz as i64); } } }
+        // (Java Builder.build and endGame, micro: D, late D | C, webs, D, C, D, D, C | rounds of C(mine), D, (D), C,
+        // which stop at the first round with no new low of cells to do plus pieces standing (EG_CAP))
         self.ph('D', |b| b.deferred_pass());
         self.late_too = true;
         self.ph('D', |b| b.deferred_pass());
         self.ph('C', |b| b.cleanup(false));
+        self.webs_too = true;
         self.ph('D', |b| b.deferred_pass());
         self.ph('C', |b| b.cleanup(false));
+        if self.pol.eg_micro {
+            self.ph('D', |b| b.deferred_pass());
+            self.ph('D', |b| b.deferred_pass());
+            self.ph('C', |b| b.cleanup(false));
+        }
         let mut round = 0;
+        let mut eg_best = u64::MAX;
         while round < 3 && (self.scaffold_standing() || self.deferred.iter().any(|&id| self.w.get(DEFER, id_c(id), id_y(id)))) && !self.time_short() {
             self.ph('C', |b| b.cleanup(true));
             self.ph('D', |b| b.deferred_pass());
+            if self.pol.eg_micro && round > 0 { self.ph('D', |b| b.deferred_pass()); }
             self.ph('C', |b| b.cleanup(false));
             round += 1;
+            if self.pol.eg_micro {
+                let need = self.deferred.iter().filter(|&&id| self.w.get(DEFER, id_c(id), id_y(id))).count() as u64;
+                let standing = self.standing_pieces();
+                if need + standing >= eg_best { break; }
+                eg_best = need + standing;
+            }
         }
         if self.scaffold_standing() { self.ph('C', |b| b.cleanup(true)); }
         // (A's mend pass: once more over the cells the bot broke out itself, putting up nothing new for them)
@@ -2320,7 +2581,7 @@ impl<'a> Bot<'a> {
                         let manh = ((ax - bx).abs() + (az - bz).abs()) as u32;
                         let dy = ty as i32 - fy as i32;
                         let lim = self.pol.search_base + self.pol.search_per_cell * (manh + if self.pol.search_dy { dy.unsigned_abs() } else { 0 });
-                        let o = Opts { budget: lim.min(6000), towers: true, bridges: true, mine: false, sturdy: self.pol.sturdy_base && self.b.sturdy_known };
+                        let o = Opts { budget: lim.min(6000), towers: true, bridges: true, mine: false, sturdy: self.pol.sturdy_base && self.b.sturdy_known, wings: false };
                         let next: &[i16] = &[];
                         let fsmall = self.nav.search_in(&self.w, next, cell_id(fc, fy), cell_id(tc, ty), o);
                         let (exh, sb) = (self.nav.exhausted, self.nav.bridge_moves);
@@ -2330,7 +2591,7 @@ impl<'a> Bot<'a> {
                         let mut fh = [0u32; 8]; let mut fv = 0u32; if fsmall { for &(how, id) in &self.nav.path { fh[how as usize] += 1; let _ = id; } fv = self.nav.goal_cost; }
                         println!("RGV {} manh {} dy {} gap {} small {} exh {} fsb {} exp {} fsb2 {} nv {} lastB {} lastP {} allB {} allP {} lastT {} ticks {} fcost {} from {} to {} F {:?} A {:?}", g.0, manh, dy, gap, fsmall as u8, exh as u8, sb, exp, fsb2, g.5, g.6[4], g.6[3], g.4[4], g.4[3], g.6[10], g.3, fv, g.1, g.2, fh, g.6);
                     }
-                    let o = Opts { budget: 40000, towers: true, bridges: true, mine: false, sturdy: self.pol.sturdy_base && self.b.sturdy_known };
+                    let o = Opts { budget: 40000, towers: true, bridges: true, mine: false, sturdy: self.pol.sturdy_base && self.b.sturdy_known, wings: false };
                     let found = self.nav.search(&self.w, cell_id(fc, fy), cell_id(tc, ty), o);
                     let k = if found { 0 } else if self.nav.exhausted { 1 } else { 2 };
                     let mut t = 0u64;

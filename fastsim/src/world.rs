@@ -56,6 +56,8 @@ pub struct World<'a> {
     pub inv_nx: u64,
     pub depot_cols: usize,
     pub skipped_unplaceable: u32,
+    /// (WINGS) scaffolding pieces put out sideways: how many pieces they hang through on a column that stands
+    pub hang: std::collections::HashMap<u32, u8>,
 }
 
 #[inline(always)]
@@ -77,7 +79,7 @@ impl<'a> World<'a> {
         let ny = b.sy + 1 + TOP_PAD;
         let w = ny.div_ceil(64);
         let mut wd = World { nx, nz, ny, w, ox: MARGIN + 1, oz: north, sx: b.sx, sy: b.sy, sz: b.sz, pl: vec![0u64; nx * nz * w * 8], judged: vec![0u64; nx * nz * w],
-            cells: &b.packed, lb: b.lb, pmask: if b.lb == 1 { 0xffff } else { 0xff }, pal: &b.pal, colbase: vec![u32::MAX; nx * nz], inv_nx: (1u64 << 40) / nx as u64 + 1, depot_cols, skipped_unplaceable: b.unplaceable };
+            cells: &b.packed, lb: b.lb, pmask: if b.lb == 1 { 0xffff } else { 0xff }, pal: &b.pal, colbase: vec![u32::MAX; nx * nz], inv_nx: (1u64 << 40) / nx as u64 + 1, depot_cols, skipped_unplaceable: b.unplaceable, hang: Default::default() };
         // ground everywhere, walls on the outer ring
         for gz in 0..nz { for gx in 0..nx {
             let c = gz * nx + gx;

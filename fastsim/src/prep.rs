@@ -33,6 +33,8 @@ const F_FULL_CUBE: u32 = 1 << 6;
 const F_STURDY_TOP: u32 = 1 << 7;
 /// second class byte: a scaffold column may stand on it (A's `sturdy_top`; files written from 2026-11-18 on, header field `minor` >= 1)
 pub const C2_STURDY: u8 = 8;
+/// second class byte: a cobweb (Java WEB_LATE: put off until the end game's first clean-up is over)
+pub const C2_WEB: u8 = 16;
 /// bytes of one click table: 6 faces x 4 quarters x 32 yaw classes x 9 pitch classes x sneaking, one bit each
 pub const TAB_BYTES: usize = 6 * 4 * 32 * 9 * 2 / 8;
 pub const NO_TAB: u16 = 0xffff;
@@ -65,11 +67,12 @@ pub struct States {
     /// bit (face * 8 + yaw octant): a click on that face of a support block, looking that way, gives the state
     pub click_mask: Vec<u64>,
     pub piston: Vec<bool>,
+    pub web: Vec<bool>,
 }
 
 pub fn load_states(path: &str) -> States {
     let txt = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let mut s = States { n: 0, flags: vec![], dewater: vec![], item: vec![], item_count: vec![], stack: vec![], click_mask: vec![], piston: vec![] };
+    let mut s = States { n: 0, flags: vec![], dewater: vec![], item: vec![], item_count: vec![], stack: vec![], click_mask: vec![], piston: vec![], web: vec![] };
     for l in txt.lines().skip(1) {
         let f: Vec<&str> = l.split('\t').collect();
         s.flags.push(f[2].parse().unwrap());
@@ -79,6 +82,7 @@ pub fn load_states(path: &str) -> States {
         s.stack.push(f[8].parse().unwrap());
         s.click_mask.push(f[12].parse().unwrap());
         s.piston.push(f[11].contains("Piston"));
+        s.web.push(f[1] == "cobweb");
     }
     s.n = s.flags.len();
     s
@@ -146,7 +150,7 @@ impl Build {
                 if e.class & C_SECONDARY != 0 { self.planes[base + 3] |= bit; }
                 else if e.class & C_UNPLACEABLE != 0 { self.unplaceable += 1; }
                 else {
-                    if e.class & C_LATE != 0 { self.planes[base + 2] |= bit; } else { self.planes[base + 1] |= bit; }
+                    if e.class & C_LATE != 0 || e.class2 & C2_WEB != 0 { self.planes[base + 2] |= bit; } else { self.planes[base + 1] |= bit; }
                     self.item_total[e.item as usize] += e.icount.max(1) as u32;
                     self.item_stack[e.item as usize] = e.stack as u32;
                 }
@@ -237,7 +241,7 @@ pub fn pack(st: &States, click: &HashMap<u16, Vec<u8>>, hash: &str, s: &Schem) -
             Some(bits) if class & (C_UNPLACEABLE | C_SECONDARY) == 0 => { tables.extend_from_slice(bits); (tables.len() / TAB_BYTES - 1) as u16 }
             _ => NO_TAB,
         };
-        let p = Pal { class, class2: (if f & F_FLOATS != 0 { C2_FLOATS } else { 0 }) | (if f & F_FULL_CUBE != 0 { C2_FULL } else { 0 }) | (if st.piston[id as usize] { C2_PISTON } else { 0 }) | (if f & F_STURDY_TOP != 0 { C2_STURDY } else { 0 }), stack: st.stack[id as usize].max(1), icount: st.item_count[id as usize], item, mask: st.click_mask[id as usize], tab };
+        let p = Pal { class, class2: (if f & F_FLOATS != 0 { C2_FLOATS } else { 0 }) | (if f & F_FULL_CUBE != 0 { C2_FULL } else { 0 }) | (if st.piston[id as usize] { C2_PISTON } else { 0 }) | (if f & F_STURDY_TOP != 0 { C2_STURDY } else { 0 }) | (if st.web[id as usize] { C2_WEB } else { 0 }), stack: st.stack[id as usize].max(1), icount: st.item_count[id as usize], item, mask: st.click_mask[id as usize], tab };
         let k = *pal_of.entry(p).or_insert_with(|| { pal.push(p); (pal.len() - 1) as u16 });
         state_pal.insert(id, k);
     }

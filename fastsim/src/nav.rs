@@ -19,6 +19,8 @@ pub const CLIMB: u8 = 4;
 pub const DESCEND: u8 = 5;
 pub const BRIDGE: u8 = 6;
 pub const MINE: u8 = 7;
+/// (micro WINGS) a scaffolding piece put out sideways from under the feet, stepped onto
+pub const WING: u8 = 8;
 
 /// The planner's weights per move (A's route finder's own: `C_WALK` ...). They decide which route is taken.
 #[derive(Clone, Debug)]
@@ -45,7 +47,7 @@ impl Default for Costs {
 #[derive(Clone, Debug)]
 pub struct Times {
     /// per move kind (WALK .. MINE)
-    pub mv: [u32; 8],
+    pub mv: [u32; 9],
     /// per route walked: starting, settling
     pub route: u32,
     /// after a route, before the first click: turning, aiming
@@ -69,10 +71,14 @@ pub struct Times {
     pub wfail_clean: u32,
     pub cfail: u32,
     pub cfail_after: u32,
+    /// (FASTTOWER) ticks a tower move saves
+    pub tower_fast: u32,
+    /// (clean-up) ticks per piece taken, and per level of its height in tenths
+    pub clean_visit: u32, pub clean_dy: u32,
 }
 impl Default for Times {
     fn default() -> Times {
-        Times { mv: [4, 12, 12, 14, 10, 9, 18, 170], route: 5, arrive: 14, place: 1, self_place: 8, lean: 6, break_loose: 13, break_tower: 1, chest_open: 4, chest_stack: 1, wfail: 20, wfail_pct: 30, wfail_lean_pct: 85, wfail_clean: 40, cfail: 4, cfail_after: 20 }
+        Times { mv: [4, 12, 12, 14, 10, 9, 18, 170, 12], route: 5, arrive: 14, place: 1, self_place: 8, lean: 6, break_loose: 13, break_tower: 1, chest_open: 4, chest_stack: 1, wfail: 20, wfail_pct: 30, wfail_lean_pct: 85, wfail_clean: 40, cfail: 4, cfail_after: 20, tower_fast: 3, clean_visit: 0, clean_dy: 30 }
     }
 }
 
@@ -83,7 +89,9 @@ struct Node { key: u32, g: u32, parent: u32, stamp: u16, how: u8, closed: u8 }
 pub struct Opts { pub budget: u32, pub towers: bool, pub bridges: bool, pub mine: bool,
     /// A's `towerBase`: a column starts only on scaffolding or on a block with a sturdy top (a placed slab, stair or
     /// fence is not one; the ground is)
-    pub sturdy: bool }
+    pub sturdy: bool,
+    /// (WINGS) walkway pieces out of column tops
+    pub wings: bool }
 
 pub struct Nav {
     /// `FS_BUCKETQ=1`: the open list is `bq`, not `heap`
@@ -253,6 +261,18 @@ impl Nav {
     }
 
     /// Searches a route from `start` to `goal` (cell ids). On success the route is in `path` and its cost in `goal_cost`.
+    /// (WINGS, Java `wingDist`) through how many sideways pieces the piece under node `key` hangs on a standing column
+    fn wing_dist(&self, w: &World<'_>, mut key: u32) -> u32 {
+        let mut d = 0;
+        loop {
+            let n = self.tab[self.slot(key)];
+            if n.parent != NOKEY && n.how == WING { d += 1; key = n.parent; continue; }
+            if n.parent != NOKEY && n.how == TOWER_UP { key = n.parent; continue; }
+            let below = cell_id(id_c(key), id_y(key) - 1);
+            return d + w.hang.get(&below).copied().unwrap_or(0) as u32;
+        }
+    }
+
     pub fn search(&mut self, w: &World<'_>, start: u32, goal: u32, o: Opts) -> bool { self.search_in(w, &[], start, goal, o) }
 
     /// `next`: each column's next cell (the bot's `next`), for A's rule that a loose block may go into a target cell
@@ -307,7 +327,7 @@ impl Nav {
                 while kk != start {
                     let n = self.tab[self.slot(kk)];
                     self.path.push((n.how, kk));
-                    if n.how == TOWER_UP { self.tower_moves += 1; } else if n.how == BRIDGE { self.bridge_moves += 1; }
+                    if n.how == TOWER_UP || n.how == WING { self.tower_moves += 1; } else if n.how == BRIDGE { self.bridge_moves += 1; }
                     kk = n.parent;
                 }
                 self.path.reverse();
@@ -334,6 +354,11 @@ impl Nav {
                     } else {
                         let land = w.floor_below(n, y - 1) + 1;
                         self.relax::<BQ>(cell_id(n, land), g + k.drop + k.fall2 * ((y - land) as u32 / 2), hf(x2, land as i32, z2), key, DROP);
+                        // (WINGS, Java Nav WALK_WAY: from the top of a scaffolding column, a piece put out sideways, at
+                        // most WING_LEN = 6 pieces from a column that stands)
+                        if o.wings && own_t & 1 != 0 && w.win(TGT, n, y - 1) & 1 == 0 && w.win(PLACED, n, y - 1) & 1 == 0 && s & 2 == 0 && t & 2 == 0 {
+                            if self.wing_dist(w, key) < 6 { self.relax::<BQ>(cell_id(n, y), g + k.tower, hf(x2, yi, z2), key, WING); }
+                        }
                         // (A: no bridging off the top of a scaffolding column)
                         if o.bridges && own_t & 1 == 0 && w.win(PLACED, n, y - 1) & 1 == 0 && (w.win(TGT, n, y - 1) & 1 == 0 || (!next.is_empty() && next[n] != i16::MAX && (y - 1) as i16 > next[n])) {
                             self.relax::<BQ>(cell_id(n, y), g + k.bridge, hf(x2, yi, z2), key, BRIDGE);

@@ -22,11 +22,11 @@ fn set_cost(k: &mut nav::Costs, t: &mut nav::Times, name: &str, v: u32) {
         "walk" => k.walk = v, "jump" => k.jump = v, "drop" => k.drop = v, "fall2" => k.fall2 = v, "tower" => k.tower = v, "climb" => k.climb = v,
         "descend" => k.descend = v, "bridge" => k.bridge = v, "pillar" => k.pillar = v, "mine" => k.mine = v,
         "t_walk" => t.mv[0] = v, "t_jump" => t.mv[1] = v, "t_drop" => t.mv[2] = v, "t_tower" => t.mv[3] = v, "t_climb" => t.mv[4] = v, "t_descend" => t.mv[5] = v,
-        "t_bridge" => t.mv[6] = v, "t_mine" => t.mv[7] = v, "t_route" => t.route = v, "t_arrive" => t.arrive = v, "t_place" => t.place = v,
+        "t_bridge" => t.mv[6] = v, "t_mine" => t.mv[7] = v, "t_wing" => t.mv[8] = v, "t_route" => t.route = v, "t_arrive" => t.arrive = v, "t_place" => t.place = v,
         "t_self_place" => t.self_place = v, "t_lean" => t.lean = v, "t_break_loose" => t.break_loose = v, "t_break_tower" => t.break_tower = v,
         "t_chest_open" => t.chest_open = v, "t_chest_stack" => t.chest_stack = v,
         "t_wfail" => t.wfail = v, "t_wfail_pct" => t.wfail_pct = v, "t_wfail_lean_pct" => t.wfail_lean_pct = v, "t_wfail_clean" => t.wfail_clean = v,
-        "t_cfail" => t.cfail = v, "t_cfail_after" => t.cfail_after = v,
+        "t_cfail" => t.cfail = v, "t_cfail_after" => t.cfail_after = v, "t_tower_fast" => t.tower_fast = v, "t_clean_visit" => t.clean_visit = v, "t_clean_dy" => t.clean_dy = v,
         _ => panic!("unknown cost {name}"),
     }
 }
@@ -85,6 +85,7 @@ fn main() {
                     "--screen" => { screen_virtual = match args[i + 1].as_str() { "bad" => false, "virtual" => true, o => panic!("--screen bad|virtual, not {o}") }; i += 1; }
                     "--a-rev" => { mcsim::rev::set(&args[i + 1]); i += 1; }
                     "--strict-helpers" => pol.strict_helpers = true,
+                    "--loose-helpers" => pol.strict_helpers = false,
                     "--no-virtual" => pol.virtual_routes = false,
                     "--no-fetch-scaffold" => pol.fetch_scaffold = false,
                     "--slots" => pol.slots = true,
@@ -95,6 +96,15 @@ fn main() {
                     "--no-chain" => pol.chain = false,
                     "--shut-in" => pol.shut_in = true,
                     "--no-escape" => pol.escape = false,
+                    "--no-anyface" => pol.anyface = false,
+                    "--pace-min" => { pol.pace_min = args[i + 1].parse().unwrap(); i += 1; }
+                    "--no-near-clean" => pol.near_clean = false,
+                    "--no-cover" => pol.cover = false,
+                    "--no-wings" => pol.wings = 0,
+                    "--wings-pace" => pol.wings = 1,
+                    "--no-fasttower" => pol.fasttower = false,
+                    "--old-eg" => pol.eg_micro = false,
+                    "--attach-pen" => { pol.attach_pen = args[i + 1].parse().unwrap(); i += 1; }
                     "--pick-dy" => { pol.pick_dy = args[i + 1].parse().unwrap(); i += 1; }
                     "--pick-uncarried" => { pol.pick_uncarried = args[i + 1].parse().unwrap(); i += 1; }
                     "--no-self-place" => pol.self_place = false,
@@ -181,11 +191,11 @@ fn main() {
                 let rtf = ticks as f64 / 20.0 / (ns as f64 / 1e9);
                 rtfs.push(rtf);
                 all_ticks += ticks; all_ns += ns;
-                writeln!(out, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.0}\tmain={};shut={};picks={};forced={};virtual={};chained={};helpers={};putOff={};fromHere={};self={};moves={};plans={};planFails={};searches={};expanded={};fails={};expandedFail={};noWay={};outOfStock={};broken={};tripTicks={};moveTicks={};cleanTicks={};leftLoose={};worst={:.3};aAsked={};aNo={};aUnknown={};aMined={};aNs={};pAsked={};pNo={};pUnknown={}",
+                writeln!(out, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.0}\tmain={};shut={};picks={};forced={};virtual={};chained={};helpers={};putOff={};fromHere={};self={};moves={};plans={};planFails={};searches={};expanded={};fails={};expandedFail={};noWay={};outOfStock={};broken={};tripTicks={};moveTicks={};cleanTicks={};leftLoose={};worst={:.3};aAsked={};aNo={};aUnknown={};aMined={};aNs={};pAsked={};pNo={};pUnknown={};wings={};coverMoves={};coverPlaced={};sk={}/{}/{}/{};colPieces={};mv={};cleanVisits={};cleanY={}",
                     b.hash, if j.pass { "PASS" } else { "FAIL" }, status, b.blocks, ticks, st.placed + st.scaffold_placed, st.skipped, j.missing, j.leftover, j.sections, j.failed,
                     st.trips, st.scaffold_placed, sim_ns / repeat as u64, setup_ns / repeat as u64, rtf,
                     st.main_ticks, st.shut, st.picks, st.forced, st.virtual_routes, st.chained, st.helpers, st.put_off, st.from_here, st.self_placed, st.moves, st.plans, st.plan_fails, searches, expanded, fails, expanded_fail, st.no_way, st.out_of_stock, st.broken,
-                    st.trip_ticks, st.move_ticks, st.cleanup_ticks, j.left_loose, j.worst, st.a_asked, st.a_no, st.a_unknown, st.a_mined, st.a_ns, st.p_asked, st.p_no, st.p_unknown).unwrap();
+                    st.trip_ticks, st.move_ticks, st.cleanup_ticks, j.left_loose, j.worst, st.a_asked, st.a_no, st.a_unknown, st.a_mined, st.a_ns, st.p_asked, st.p_no, st.p_unknown, st.wings, st.cover_moves, st.cover_placed, st.sk[0], st.sk[1], st.sk[2], st.sk[3], st.sk[4], st.mvh.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("/"), st.clean_visits, st.clean_ysum).unwrap();
                 if pol.ledger || pol.strips > 0 { eprintln!("LED\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", b.hash, if j.pass { "PASS" } else { "FAIL" }, status, b.blocks, ticks, st.main_ticks, st.led[0][0], st.led[0][1], st.led[1][0], st.led[1][1], st.led[2][0], st.led[2][1], st.strip_runs, st.strip_walk, st.ph[0], st.cleanup_ticks); }
             }
             rtfs.sort_by(|a, b| a.partial_cmp(b).unwrap());
