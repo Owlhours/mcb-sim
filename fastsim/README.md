@@ -2,7 +2,91 @@
 
 An event-driven simulator of the same task as `mcsim`, made only for speed, to try algorithms on: build order,
 stance and scaffold planning, route search, supply trips, clean-up. It doesn't model Minecraft at all. It models
-`mcsim`'s bot on a coarse world, with its constants fitted to `mcsim`'s logs.
+the bot on a coarse world, with its constants fitted first to `mcsim`'s logs (11-20) and now checked against the
+Java harness's rows for the current bot.
+
+## State at the `micro` bot (2026-12-04)
+
+fastsim follows the bot of branch `micro` of the development repository (`dfdcf6c`, owner defaults with gap jumps
+on). Its defaults are that bot's; each new rule has a switch back (below). It was brought up to date against
+stored Java harness rows (depot env, seed 0), not against `mcsim`.
+
+- **Game time** (fastsim / Java, builds both pass):
+  - dev130 (130 builds) against micro: summed **0.94**, geometric mean **1.02**, sd of log ratio 0.25 per build;
+    main pass alone 0.97. Against micro head with gap jumps (113 builds at 64,64): summed 1.06, geo 1.04.
+  - lgfail57 (large failing builds): summed **0.82**, geo 0.86, sd 0.36. Big builds' end game is too short in
+    fastsim (about a third of Java's: the clean-up of loose pillars and the walks up and down the build).
+  - huge33, against the huge worker's "best" arm (28 builds): summed 0.95, geo 1.03, sd 0.30.
+- **Verdicts:** dev130 128/130; lgfail 46/57; huge 22/28. fastsim still does not predict which large builds fail.
+- **Ranking: do switch effects carry over?** Arms of the stored Java A/B runs, the same switches in fastsim
+  (geometric mean of B/A ticks over builds all four runs pass; per-build correlation of log effects):
+
+  | effect | list | fastsim | Java | corr |
+  |---|---|---|---|---|
+  | ANYFACE (q3c -> af) | dev130 | 0.613 | 0.583 | 0.65 |
+  | q3c -> micro | dev130 | 0.578 | 0.548 | 0.67 |
+  | FASTTOWER (af -> aft) | dev130 | 0.973 | 0.986 | 0.81 |
+  | WINGS + STILT (af -> afw) | dev130 | 0.993 | 0.990 | 0.31 |
+  | af -> all five scaffold switches | dev130 | 0.966 | 0.958 | 0.30 |
+  | ATTACHFIRST (off -> on) | dev130 | 0.976 | 0.978 | 0.34 |
+  | ANYFACE | lgfail | 0.698 | 0.548 | 0.08 |
+  | q3c -> micro | lgfail | 0.654 | 0.531 | 0.31 |
+  | ATTACHFIRST | lgfail | 0.974 | 0.996 | 0.22 |
+  | gap jumps (micro -> head) | dev130 | not modelled (1.000) | 0.998 | - |
+
+  Big effects carry over in direction and roughly in size on ordinary builds, and the per-build effects correlate
+  0.65-0.8. Small effects (2-4 %) come out with the right average on dev130 but the per-build agreement is weak
+  (0.3): a single build's small change in fastsim says little. On large builds fastsim understates the gains.
+- **Capped env** (`--capped 256,64`): experimental. It does **not** reproduce the capped verdicts (realbench5 2/5
+  pass in fastsim against 4.2/5 of Java's draws; shap20 0/20 against 2.8/20), and the effects of the climb
+  switches, which act only with a finite supply, are not modelled. Only the scaffold part (q3c -> all) keeps its
+  direction (realbench5 geo 0.60 vs Java 0.56, shap20 0.72 vs 0.61).
+- **Speed** (this host, loaded, the 11-21 binary run alongside): CPU for dev130 2.4 s -> 4.1 s, lgfail57 5.7 s ->
+  6.6 s, huge33 8.4 s -> 9.4 s. Real-time factor at the median about 330,000x (dev130) against 700,000x before;
+  half of that drop is that micro builds take half the game time. Capped runs are slow (~20,000x): a bot out of
+  temporary blocks retries its put-off cells many times.
+
+**What it's good for now:** ranking changes to build order, stance choice, click rules and scaffolding moves on
+ordinary depot builds (dev130-like), as a first screen. **Not for:** which builds fail, large builds' end game,
+the capped or client env, small per-build effects. A win in fastsim is a hypothesis to test in the Java harness
+(or `mcsim`, once it is ported to `micro`).
+
+### What changed for `micro` (each with its switch back)
+
+| bot rule | fastsim | switch back |
+|---|---|---|
+| ANYFACE (no see-the-face rule) | clicks and breaks need reach only: no face toward the eye, no line of sight | `--no-anyface` |
+| DEPOT_PACE (a depot build of 1,000+ cells is "behind its pace" from the start) | gates NEAR_CLEAN, COVER_TOUR, pace-gated walkways | `--pace-min N` (0 = never) |
+| COVER_TOUR | before each pick: the stand within 4 across / 3 up or down that serves the most cells (8 a cell less 4 a block, 3+), walked to with nothing new put up, then a sweep | `--no-cover` |
+| NEAR_CLEAN | clean-up takes the cheapest column foot next (blocks to walk + 4 a level below the highest), not the highest anywhere | `--no-near-clean` |
+| WALK_WAY / WINGS | route move WING: a scaffolding piece put out sideways from a column top, at most 6 from a standing column; hanging pieces fall with their column | `--no-wings`, `--wings-pace` (q3c: pace-gated only) |
+| FASTTOWER | a tower move is `t_tower_fast` (3) ticks shorter | `--no-fasttower` |
+| ATTACHFIRST (PEN 1000, MINH 3) | pick penalty for a cell with nothing to attach to that a cell still to come beside or below will support, 3+ empty levels under it | `--attach-pen 0` |
+| WEB_LATE | cobwebs wait until the end game's first clean-up | (always) |
+| end game order + EG_CAP | D, late D, C, webs, D, C, D, D, C, then rounds C(mine), D, (D), C stopping at the first round with no new low of cells to do + pieces standing | `--old-eg` |
+| timeShort | 45 ticks a piece *standing* + 40,000 (was: a piece ever put up, at most 20,000) | `--old-eg` |
+| helper blocks | Java's rules (only for blocks that stay without support; a second helper only once the rest stands) | `--loose-helpers` |
+| cost-table climbs | charge the whole rise in pieces (temporary-block counts now within 15-20 % of Java's) | `--free-climb` |
+| clean-up | `t_clean_dy` = 3 ticks a level of a piece's height (the walk up the build that fastsim's ways leave out) | `--cost t_clean_dy=0` |
+| gap jumps (GAP, on at head) | **not modelled**: neutral in the depot (Java 0.998 geo) | - |
+| ROPESTAY, CLIMBSWEEP, SAFEUNDO, MINEFIX, STEPOFF, HANGGUARD | not modelled (finite supply / client only, or no counterpart) | - |
+
+The 11-20 behaviour is approximately `--no-anyface --pace-min 0 --no-cover --no-near-clean --no-wings
+--no-fasttower --attach-pen 0 --old-eg --loose-helpers --free-climb --cost t_clean_dy=0`: on dev130 that gives the
+11-21 binary's rows (summed ticks 1.000, geo 1.002, verdicts 130/130; cobwebs now always wait). How it was brought up to date and how to do it again: `SYNC-NOTES.md`.
+
+### Checking it against Java rows
+
+```bash
+fastsim/target/release/fastsim run work/dev130.fsb > fs.tsv
+python3 fastsim/tools/javacmp.py agree fs.tsv <java rows dir>               # game time, verdicts
+python3 fastsim/tools/javacmp.py effect fsA.tsv fsB.tsv <java A> <java B>   # does an A/B effect carry over
+FS_PROF=1 FS_PHCPU=1 fastsim/target/release/fastsim run ...                 # where the CPU goes
+```
+
+## History (11-21)
+
+The numbers below are those of the 11-21 release, against `mcsim` at `d650a66`; they describe the old model.
 
 - **Speed.** About 1,000,000× real time per core on the median development build: 1.06M× on 140 development
   builds and 1.12M× on 753 triage builds, measured on an idle Ryzen 5 5600X core. `mcsim` does 3,000–7,000× on
@@ -12,12 +96,10 @@ stance and scaffold planning, route search, supply trips, clean-up. It doesn't m
   - **Game time**, summed per set: 0.89 / 0.81 / 0.87 / 0.90 (small / dev2 / dev3 / dev2big).
   - **Verdicts:** 139 / 140 on the development lists, 27 / 30 on dev2big, 90 / 100 on huge builds, but only
     292 / 753 on the triage set of small, hard builds. Two of `mcsim`'s own seeds agree on 99 % there.
-- **What it's good for.** It ranks the game-time effects of order and routing changes on ordinary builds: 3 of 4
-  such effects carried over to `mcsim`, and the effects correlate 0.77–0.85. It does **not** rank them on large
-  builds, and it does **not** predict which builds fail. On the strict test, no fast level beats "nothing
-  changes"; only level 2 with the `virtual` screen (about 3,100×) and level 3 (`mcsim`) do.
-
-Treat a win in fastsim as a hypothesis to test in `mcsim`.
+- **What it was good for.** It ranked the game-time effects of order and routing changes on ordinary builds: 3 of 4
+  such effects carried over to `mcsim`, and the effects correlated 0.77–0.85. It did **not** rank them on large
+  builds, and it did **not** predict which builds fail. On the strict test, no fast level beat "nothing
+  changes"; only level 2 with the `virtual` screen (about 3,100×) and level 3 (`mcsim`) did.
 
 ## Running
 
@@ -45,7 +127,12 @@ stderr.
 - `--level 1|2|3` and `--screen bad|virtual` choose how much of `mcsim` to use.
 - Switches named after the `mcsim` rule they turn off or bring back in: `--no-orphan`, `--no-close`,
   `--no-chain`, `--strict-helpers`, `--no-fail`, `--sweep-waiting`, `--centre-reach`, `--retry-budget N`, and
-  others.
+  others; the `micro` switches are in the table above.
+- `--capped L,S[,lost]`: the capped env (L loose and S scaffolding pieces in the depot; pieces taken down come back,
+  less `lost` per mille, default 40, and `t_pickup` ticks each). Experimental, see above.
+- New row counters at the end of the `key=value` field: `wings`, `coverMoves`, `coverPlaced`, `sk` (main-pass stances:
+  natural/underfoot/lean/column), `colPieces`, `mv` (moves by kind, walk..mine, wing), `cleanVisits`, `cleanY`,
+  `dropsLost`.
 
 Each STATUS entry of development named the switches that give an earlier binary's rows.
 
@@ -59,7 +146,7 @@ the same code on that CPU. The binary is not portable between CPUs. `mcsim-ref/`
 `--level 3` gives `mcsim`'s rows at that revision, not at `covertour`. They match `sim-rs` only on builds that the later
 revisions don't touch, such as the timber-frame house: 68,361 ticks in both.
 
-## How it works
+## How it works (11-21; the micro rules above come on top)
 
 - **Clock.** Events, not ticks. A route costs `5 + 4·walk + 12·jump + 12·drop + 14·tower + 10·climb + 9·descend +
   18·bridge` ticks (fitted to 11,144 routes of `mcsim`, R² 0.958). Arriving costs 14 and a placement 1. Chest,
@@ -127,7 +214,7 @@ Each item is a place where an algorithm comparison in fastsim could come out dif
   and in patched copies of `mcsim`. Their write-ups were not published with this repository; the commit
   messages carry their numbers.
 
-## Open when the project closed (11-21)
+## Open when the project closed (11-21), as then
 
 1. **Huge builds' main pass** takes ×1.09 of `mcsim`'s time where both finish, although fastsim lays only part of
    `mcsim`'s rope. `--retry-budget 400` lays it, but loses verdicts.
