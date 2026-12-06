@@ -441,7 +441,7 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
     put("min_hp", fmt1(st.min_hp));
     // (mobs.rs with MCSIM_MOBS=1: the model's mobs; else none, as Java with MCB_SURV_NOMOBS)
     let (seen, eng) = bc.w.mobs.as_ref().map(|m| m.columns()).unwrap_or_default();
-    if let (Some(m), Some(_)) = (bc.w.mobs.as_ref(), std::env::var_os("MCSIM_MOBSTAT")) { eprintln!("MOBSTAT cells day hut/sky/roof {:?} dark {:?}", m.cells[0], m.cells[1]); }
+    if let (Some(m), Some(_)) = (bc.w.mobs.as_ref(), std::env::var_os("MCSIM_MOBSTAT")) { eprintln!("MOBSTAT cells day hut/sky/roof {:?} dark {:?}", m.cells[0], m.cells[1]); eprintln!("MOBSTAT reach outdoors day {:?} dark {:?}", m.reach_cells[0], m.reach_cells[1]); }
     put("mobs_seen", seen);
     put("engagements", eng);
     put("food_eaten", st.food_eaten.to_string());
@@ -576,7 +576,7 @@ pub fn surv_main(args: &[String]) -> i32 {
         // (stage C, MCSIM_MOBS=1) the statistical mob model (mobs.rs), seeded from MCB_SEED and the world seed
         if crate::mobs::enabled() {
             let h = &site.hut;
-            site.world.mobs = Some(Box::new(crate::mobs::Mobs::new(seed, wseed, (h.min_x, h.floor_y - 1, h.min_z, h.max_x, h.floor_y + 3, h.max_z), &biome)));
+            site.world.mobs = Some(Box::new(crate::mobs::Mobs::new(&site.world, seed, wseed, (h.min_x, h.floor_y - 1, h.min_z, h.max_x, h.floor_y + 3, h.max_z), &biome)));
         }
         let (o, mut cols, orc) = run(site, &target, ticks, verbose, oracle);
         oracle = orc;

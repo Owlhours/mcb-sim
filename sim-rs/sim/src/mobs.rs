@@ -10,6 +10,10 @@
 //! - the biome (zombies are husks in deserts, skeletons strays in snowy biomes, as vanilla's spawn replacements);
 //! - phantoms: vanilla PhantomSpawner on the bot's time since rest (sleeping / death reset it), sky darken >= 5,
 //!   the bot open to the sky at or above sea level.
+//! - (params with `reach.bins`) reach: the bot's feet above the tick-0 ground of its column (SurvivalRun.groundTop;
+//!   the hut's columns: its floor), binned: arrivals x `arr.reach`, a present mob's hits x `reach.<type>` of the
+//!   state (hut / reach bin) - mobs hit a bot on or near the terrain, rarely one high on the build or scaffolds.
+//!   Without the keys (older parameter files) the rule and the random draws are exactly the old ones.
 //!
 //! Per present mob: hits at a constant rate (x `hit.hutmult` while the bot is in the hut; phantoms only reach a bot
 //! open to the sky), leaves at a constant rate, burning / sun-shy types leave at sunrise, a creeper explodes on its
@@ -61,6 +65,10 @@ pub struct TypeParams {
     /// the Java mobs of this type as (hit rate, leaving rate) pairs: a new mob is one of them, drawn uniformly
     /// (leaving rate 0: it was still there at sunrise / the night skip, so it stays till the next one)
     pub arch: Vec<(f64, f64)>,
+    /// (with `reach.bins`) hit-rate multipliers by the bot's state: hut, then the outdoor reach bins (a mob hits at
+    /// its `arch` / `hit` rate x the multiplier of the state the bot is in); empty: the legacy rule (`hit.hutmult` in
+    /// the hut, 1 outdoors)
+    pub reach: Vec<f64>,
 }
 
 pub struct Params {
@@ -72,6 +80,10 @@ pub struct Params {
     /// passive / other types for mobs_seen: (name, rate by dark)
     pub seen_other: Vec<(String, [f64; 2])>,
     pub phantoms: bool,
+    /// reach bins (upper bounds of the feet above the tick-0 ground of the column, the last bin open); empty: no reach
+    pub reach_bins: Vec<i32>,
+    /// arrival multipliers by reach bin (outdoors)
+    pub arr_reach: Vec<f64>,
 }
 
 impl Params {
@@ -87,6 +99,7 @@ impl Params {
             if let Some((k, v)) = l.split_once('\t') { kv.insert(k.trim().to_string(), v.trim().to_string()); }
         }
         let num = |k: &str, d: f64| -> f64 { kv.get(k).and_then(|v| v.parse().ok()).unwrap_or(d) };
+        let list = |k: &str| -> Vec<f64> { kv.get(k).map(|v| v.split(',').filter_map(|e| e.trim().parse().ok()).collect()).unwrap_or_default() };
         let mut names: Vec<String> = Vec::new();
         for k in kv.keys() { if let Some(r) = k.strip_prefix("loss.") { names.push(r.to_string()); } }
         let mut types = Vec::new();
@@ -103,6 +116,7 @@ impl Params {
                 dtype: kv.get(&format!("dtype.{n}")).cloned().unwrap_or_else(|| "mob_attack".into()),
                 raw: if raw.is_empty() { vec![(3.0, 1)] } else { raw },
                 arch: kv.get(&format!("arch.{n}")).map(|v| v.split(',').filter_map(|e| { let (a, b) = e.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }).collect()).unwrap_or_default(),
+                reach: list(&format!("reach.{n}")),
             });
         }
         let mut seen_other = Vec::new();
@@ -111,7 +125,13 @@ impl Params {
                 if let Some(n) = r.strip_suffix(".0") { if !names.iter().any(|x| x == n) { seen_other.push((n.to_string(), [num(&format!("seen.{n}.0"), 0.0), num(&format!("seen.{n}.1"), 0.0)])); } }
             }
         }
-        Params { types, loc: [num("loc.hut", 1.0), num("loc.sky", 1.0), num("loc.roof", 1.0)], hut_hit: num("hit.hutmult", 0.1), witch_poison: num("witch.poison", 3.0), seen_other, phantoms: num("phantom.vanilla", 1.0) != 0.0 }
+        let reach_bins: Vec<i32> = list("reach.bins").iter().map(|&v| v as i32).collect();
+        let mut arr_reach = list("arr.reach");
+        arr_reach.resize(reach_bins.len() + 1, 1.0);
+        if reach_bins.is_empty() { for t in types.iter_mut() { t.reach.clear(); } }
+        for t in types.iter_mut() { if !t.reach.is_empty() { t.reach.resize(reach_bins.len() + 2, 1.0); } }
+        Params { types, loc: [num("loc.hut", 1.0), num("loc.sky", 1.0), num("loc.roof", 1.0)], hut_hit: num("hit.hutmult", 0.1), witch_poison: num("witch.poison", 3.0), seen_other, phantoms: num("phantom.vanilla", 1.0) != 0.0,
+            reach_bins, arr_reach }
     }
     fn idx(&self, n: &str) -> Option<usize> { self.types.iter().position(|t| t.name == n) }
 }
@@ -163,6 +183,14 @@ pub struct Mobs {
     log: bool,
     /// alive ticks per (dark, loc) as sampled every 5 ticks (MCSIM_MOBSTAT=1 prints them at the end of a run)
     pub cells: [[i64; 3]; 2],
+    /// alive outdoor ticks per (dark, reach bin) (MCSIM_MOBSTAT)
+    pub reach_cells: [[i64; 8]; 2],
+    /// the tick-0 ground of every column of the world (SurvivalRun.groundTop; the hut's columns +-1: its floor), for reach
+    ground: Vec<i32>,
+    gx0: i32,
+    gz0: i32,
+    gnx: i32,
+    gnz: i32,
 }
 
 /// MCSIM_MOBS=1 turns the model on
@@ -170,7 +198,8 @@ pub fn enabled() -> bool { std::env::var("MCSIM_MOBS").map(|v| v.trim() == "1").
 
 impl Mobs {
     /// `hut`: the hut's box (min x, y, z, max x, y, z); `biome`: the site's biome as the Java row names it.
-    pub fn new(seed: i64, wseed: i64, hut: (i32, i32, i32, i32, i32, i32), biome: &str) -> Mobs {
+    /// `w`: the world at the start (terrain + hut) - the ground of the reach state.
+    pub fn new(w: &World, seed: i64, wseed: i64, hut: (i32, i32, i32, i32, i32, i32), biome: &str) -> Mobs {
         let salt: i64 = std::env::var("MCSIM_MOBS_SEED").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         let b = biome.trim_start_matches("minecraft:");
         let desert = b == "desert";
@@ -178,8 +207,18 @@ impl Mobs {
         let mut rng = Rng::new((seed as u64).wrapping_mul(0x1000_0000_01b3) ^ (wseed as u64).rotate_left(17) ^ (salt as u64).wrapping_mul(0x9e37_79b9));
         let phantom_next = 0;
         let _ = rng.next_u64();
-        Mobs { p: Params::load(), rng, mobs: Vec::new(), t: 0, hut, desert, snowy, last_dark: false, was_dead: false, since_rest: 0, phantom_next, poison: Vec::new(),
-            seen: BTreeMap::new(), engage: BTreeMap::new(), log: std::env::var_os("MCSIM_MOBLOG").is_some(), cells: [[0; 3]; 2] }
+        let p = Params::load();
+        let mut ground = Vec::new();
+        if !p.reach_bins.is_empty() {
+            ground.reserve((w.nx * w.nz) as usize);
+            for z in w.z0..w.z0 + w.nz { for x in w.x0..w.x0 + w.nx {
+                let in_hut = x >= hut.0 - 1 && x <= hut.3 + 1 && z >= hut.2 - 1 && z <= hut.5 + 1;
+                ground.push(if in_hut { hut.1 } else { crate::survival::ground_top(w, x, z) });
+            } }
+        }
+        Mobs { p, rng, mobs: Vec::new(), t: 0, hut, desert, snowy, last_dark: false, was_dead: false, since_rest: 0, phantom_next, poison: Vec::new(),
+            seen: BTreeMap::new(), engage: BTreeMap::new(), log: std::env::var_os("MCSIM_MOBLOG").is_some(), cells: [[0; 3]; 2], reach_cells: [[0; 8]; 2],
+            ground, gx0: w.x0, gz0: w.z0, gnx: w.nx, gnz: w.nz }
     }
 
     fn close(&mut self, i: usize, out: &str) {
@@ -199,6 +238,16 @@ impl Mobs {
         let h = self.hut;
         if x >= h.0 && x <= h.3 && y >= h.1 && y <= h.4 && z >= h.2 && z <= h.5 { return 0; }
         if open_sky(w, x, y, z) { 1 } else { 2 }
+    }
+
+    /// the reach bin: the bot's feet above the tick-0 ground of its column (0 with no reach bins)
+    fn reach(&self, pl: &Player) -> usize {
+        if self.p.reach_bins.is_empty() { return 0; }
+        let (x, y, z) = (pl.pos[0].floor() as i32, pl.pos[1].floor() as i32, pl.pos[2].floor() as i32);
+        let (gx, gz) = (x - self.gx0, z - self.gz0);
+        let g = if gx >= 0 && gz >= 0 && gx < self.gnx && gz < self.gnz { self.ground[(gz * self.gnx + gx) as usize] } else { y - 1 };
+        let dy = y - g - 1;
+        self.p.reach_bins.iter().filter(|&&b| dy > b).count()
     }
 
     /// One server tick (after the player's): arrivals and leaving every 5 ticks, hits when due.
@@ -228,8 +277,9 @@ impl Mobs {
             if !dead {
                 let d = dark as usize;
                 self.cells[d][loc] += 5;
+                let rmul = if loc == 0 || self.p.reach_bins.is_empty() { 1.0 } else { let r = self.reach(pl); self.reach_cells[d][r.min(7)] += 5; self.p.arr_reach[r] };
                 for ty in 0..self.p.types.len() {
-                    let (rate, sr) = (self.p.types[ty].rate[d] * self.p.loc[loc], self.p.types[ty].seen[d]);
+                    let (rate, sr) = (self.p.types[ty].rate[d] * self.p.loc[loc] * rmul, self.p.types[ty].seen[d]);
                     if self.rng.chance(rate, 5.0) { self.spawn(ty, t); }
                     if self.rng.chance(sr, 5.0) { let n = self.rename(&self.p.types[ty].name.clone()); *self.seen.entry(n).or_insert(0) += 1; }
                 }
@@ -266,20 +316,26 @@ impl Mobs {
         // hits
         if !dead {
             let loc = if self.mobs.is_empty() && self.poison.is_empty() { 1 } else { self.loc(w, pl) };
+            // hit state with reach: 0 hut, 1 + reach bin outdoors
+            let st = if loc == 0 || self.mobs.is_empty() { 0 } else { 1 + self.reach(pl) };
             let mut i = 0;
             while i < self.mobs.len() {
                 if (self.mobs[i].next_hit as i64) > t { i += 1; continue; }
                 let ty = self.mobs[i].ty;
                 let hit_rate = self.mobs[i].hit;
                 let is_phantom = self.p.types[ty].name == "phantom";
-                let mult = if is_phantom { if loc == 1 { 1.0 } else { 0.0 } } else if loc == 0 { self.p.hut_hit } else { 1.0 };
+                // (with reach: candidate hits at the rate x the type's largest multiplier, thinned to the state's)
+                let reach = &self.p.types[ty].reach;
+                let (mult, top) = if is_phantom { (if loc == 1 { 1.0 } else { 0.0 }, 1.0) }
+                    else if !reach.is_empty() { let top = reach.iter().cloned().fold(0.0, f64::max); (reach[st] / top, top) }
+                    else if loc == 0 { (self.p.hut_hit, 1.0) } else { (1.0, 1.0) };
                 // the next one at least 10 ticks on (LivingEntity's invulnerability halves anything closer anyway)
-                self.mobs[i].next_hit = t as f64 + 10.0f64.max(self.rng.exp(hit_rate));
+                self.mobs[i].next_hit = t as f64 + 10.0f64.max(self.rng.exp(hit_rate * top));
                 if !self.mobs[i].ep_open || self.rng.f() >= mult { i += 1; continue; }
                 let raw = pick(&mut self.rng, &self.p.types[ty].raw);
                 let dmg = dmg_of(&self.p.types[ty].dtype, &self.mobs[i].name);
                 let hurt = pl.hurt(w, raw, *dmg);
-                if self.log { eprintln!("MOB {t} hit {} raw {raw} -> health {} ({})", self.mobs[i].name, pl.health, hurt); }
+                if self.log { eprintln!("MOB {t} hit {} raw {raw} -> health {} ({}) food {} sat {}", self.mobs[i].name, pl.health, hurt, pl.food_level, pl.saturation); }
                 if hurt { self.mobs[i].ep_hurt = true; }
                 if self.p.types[ty].name == "witch" && hurt {
                     let k = self.p.witch_poison.floor() as i64 + (self.rng.f() < self.p.witch_poison.fract()) as i64;
@@ -312,7 +368,8 @@ impl Mobs {
         let (hit, loss) = { let tp = &self.p.types[ty]; if tp.arch.is_empty() { (tp.hit, tp.loss) } else { tp.arch[self.rng.below(tp.arch.len() as u32) as usize] } };
         // (a leaving rate 0 means "till sunrise": for a type that does not burn, e.g. a husk, the type's mean rate)
         let loss = if loss <= 0.0 && !burn { self.p.types[ty].loss } else { loss };
-        let first = t as f64 + self.rng.exp(hit);
+        let top = self.p.types[ty].reach.iter().cloned().fold(1.0, f64::max);
+        let first = t as f64 + self.rng.exp(hit * top);
         if self.log { eprintln!("MOB {t} {name} engages (hit rate {hit:.4}, leaving {loss:.5})"); }
         *self.seen.entry(name.clone()).or_insert(0) += 1;
         self.mobs.push(Mob { ty, name, next_hit: first, hit, loss, burn, ep_open: true, ep_hurt: false });
