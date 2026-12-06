@@ -7,6 +7,7 @@ pub mod fastutil;
 pub mod geom;
 pub mod items;
 pub mod kinds;
+pub mod mobs;
 pub mod oracle;
 pub mod paths;
 pub mod physics;

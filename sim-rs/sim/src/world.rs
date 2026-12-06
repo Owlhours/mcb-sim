@@ -115,6 +115,10 @@ pub struct World {
     pub bed_click: Option<P>,
     /// (survival) random-tick and light bookkeeping (rules/randomtick.rs); None in every other world
     pub rt: Option<Box<crate::rules::randomtick::Rt>>,
+    /// (survival, MCSIM_MOBS=1) the statistical mob model (mobs.rs); None otherwise
+    pub mobs: Option<Box<crate::mobs::Mobs>>,
+    /// (mobs.rs) a monster is near: beds refuse sleep (BedBlock: monsters within 8 blocks)
+    pub monsters_near_bed: bool,
 }
 
 impl World {
@@ -134,7 +138,7 @@ impl World {
             rng: 0x5DEECE66D, opened_menu: None,
             n_set: 0, n_shape: 0, n_neighbor: 0, n_ticks: 0, unmodelled: 0, items: Vec::new(), drops_on: false, drop_rng: crate::items::LegacyRandom::new(1), next_entity_id: 1000, vib_listeners: 0, player_died: false, rand_draws: 0, level_time: 0, survival: false, day_ticks: 0, raining: false, thundering: false, rain_time: 0, thunder_time: 0, clear_weather_time: 0,
             terrain: false, stone: tb.default_of("stone"),
-            rain_level: 0.0, thunder_level: 0.0, sky_darken: 0, rand_value: 0, level_rng: crate::items::LegacyRandom::new(0), bed_click: None, rt: None,
+            rain_level: 0.0, thunder_level: 0.0, sky_darken: 0, rand_value: 0, level_rng: crate::items::LegacyRandom::new(0), bed_click: None, rt: None, mobs: None, monsters_near_bed: false,
         };
         // the ground layer inside the box
         if ground_top >= y0 && ground_top < y0 + ny {

@@ -439,8 +439,10 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
     put("damage", fmt1(st.damage));
     put("damage_by", st.dmg_by.iter().map(|(k, v)| format!("{k}={}", fmt1(*v))).collect::<Vec<_>>().join(","));
     put("min_hp", fmt1(st.min_hp));
-    put("mobs_seen", String::new());
-    put("engagements", String::new());
+    // (mobs.rs with MCSIM_MOBS=1: the model's mobs; else none, as Java with MCB_SURV_NOMOBS)
+    let (seen, eng) = bc.w.mobs.as_ref().map(|m| m.columns()).unwrap_or_default();
+    put("mobs_seen", seen);
+    put("engagements", eng);
     put("food_eaten", st.food_eaten.to_string());
     put("night_ticks", st.night_ticks.to_string()); put("rain_ticks", st.rain_ticks.to_string());
     put("water_ticks", st.water_ticks.to_string()); put("under_ticks", st.under_ticks.to_string()); put("min_air", st.min_air.to_string());
@@ -570,6 +572,11 @@ pub fn surv_main(args: &[String]) -> i32 {
         // (the random ticks' farmland reads the biome's precipitation)
         crate::rules::randomtick::start(&mut site.world, &biome);
         crate::rules::randomtick::set_stat_box(&mut site.world, p(site.gx0, site.gy0, site.gz0), p(site.gx0 + site.nx - 1, site.gy0 + site.ny - 1, site.gz0 + site.nz - 1));
+        // (stage C, MCSIM_MOBS=1) the statistical mob model (mobs.rs), seeded from MCB_SEED and the world seed
+        if crate::mobs::enabled() {
+            let h = &site.hut;
+            site.world.mobs = Some(Box::new(crate::mobs::Mobs::new(seed, wseed, (h.min_x, h.floor_y - 1, h.min_z, h.max_x, h.floor_y + 3, h.max_z), &biome)));
+        }
         let (o, mut cols, orc) = run(site, &target, ticks, verbose, oracle);
         oracle = orc;
         for (k, v) in cols.0.iter_mut() {

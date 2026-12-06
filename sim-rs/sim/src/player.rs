@@ -651,6 +651,8 @@ impl Player {
         // canSetSpawn: always
         self.respawn = Some(head);
         if !w.is_dark_outside() { return false; }
+        // (mobs.rs) Player.startSleepInBed's monster check: a mob of the model present (never set with the model off)
+        if w.monsters_near_bed { return false; }
         // LivingEntity.startSleeping
         if kind_of(bs) == Kind::BedBlock { w.set_block(head, with_bool(bs, crate::props::P_OCCUPIED, true), 3); }
         self.pose = POSE_SLEEPING;

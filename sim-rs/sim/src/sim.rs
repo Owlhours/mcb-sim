@@ -691,6 +691,8 @@ impl Sim {
         self.w.run_block_events();
         // entities: the player's server-side tick, then falling blocks
         if player_ticks { self.gm_tick(); self.pl.server_side_tick(); }
+        // (survival, MCSIM_MOBS=1) the statistical mob model: arrivals, hits through Player::hurt
+        if let Some(mut m) = self.w.mobs.take() { m.tick(&mut self.w, &mut self.pl); self.w.mobs = Some(m); }
         if let Some(m) = &self.menu {
             // AbstractContainerMenu.stillValid: the block is still there and within 8 blocks
             let (dx, dy, dz) = (m.pos.x as f64 + 0.5 - self.pl.pos[0], m.pos.y as f64 + 0.5 - (self.pl.pos[1] + self.pl.eye_height() as f64), m.pos.z as f64 + 0.5 - self.pl.pos[2]);
