@@ -3,6 +3,7 @@ mod bot;
 mod mcb;
 mod nav;
 mod prep;
+mod surv;
 mod world;
 
 use std::io::Write;
@@ -43,6 +44,46 @@ fn main() {
     match args[1].as_str() {
         "prep" => prep::prep(&args[2], &args[3], &mcsim::paths::corpus(), &states_file()),
         "kinds" => prep::kinds(&args[2], &mcsim::paths::corpus(), &states_file()),
+        // (survival) fastsim surv <set.fsb> <terrain index.tsv> [--wseed W] [--surv-cost k=v,...]: the depot run + the
+        // survival cost terms of the build's site (surv.rs); one row per build with the terms
+        "surv" => {
+            let data = std::fs::read(&args[2]).unwrap_or_else(|e| panic!("{}: {e}", args[2]));
+            let (mut wseed, mut model) = ("1000".to_string(), surv::Model::fitted());
+            let mut i = 4;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--wseed" => { wseed = args[i + 1].clone(); i += 1; }
+                    "--surv-cost" => { for kv in args[i + 1].split(',') { let (k, v) = kv.split_once('=').unwrap(); model.set(k, v.parse().unwrap()); } i += 1; }
+                    a => panic!("unknown argument {a}"),
+                }
+                i += 1;
+            }
+            let idx = surv::index(&args[3], &wseed);
+            let facts = surv::Facts::load(&format!("{}/mc/states.tsv", mcsim::paths::reference()));
+            let mut rd = prep::Reader { d: &data, p: 0 };
+            let n = rd.header();
+            let out = std::io::stdout();
+            let mut out = std::io::BufWriter::new(out.lock());
+            writeln!(out, "build\tpass\tstatus\tblocks\tticks_real\tdepot_ticks\tdepot_pass\tfloor_y\trelief\tholes\thole_depth\tterrain_in_box\ttree_in_box\twater_in_box\tclear\tcpu_ms").unwrap();
+            for _ in 0..n {
+                let b = rd.build();
+                let Some(file) = idx.get(&b.hash) else { eprintln!("{}: no terrain in the index", b.hash); continue; };
+                let t0 = cpu_ns();
+                let mut bt = bot::Bot::new(&b, bot::Policy::default(), nav::Costs::default(), nav::Times::default());
+                bt.run();
+                let j = world::judge(&bt.w);
+                let terr = surv::Terr::load(file).unwrap_or_else(|e| panic!("{e}"));
+                let s = mcsim::schem::Schem::load(&mcsim::schem::Schem::cache_file(&mcsim::paths::corpus(), &b.hash)).unwrap_or_else(|e| panic!("{}: {e}", b.hash));
+                let reach = (s.sx.max(s.sz) + 40).max(72);
+                let (ox, oz) = (terr.x0 + reach, terr.z0 + reach);
+                let tg = |x: i32, y: i32, z: i32| s.ids[((y * s.sz + z) * s.sx + x) as usize] as u32;
+                let tm = surv::terms(&terr, &facts, ox, oz, s.sx, s.sy, s.sz, &tg);
+                let pred = model.ticks(bt.ticks as f64, &tm);
+                let pass = j.pass && model.passes(&tm);
+                writeln!(out, "{}\t{}\t{}\t{}\t{:.0}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}", b.hash, pass as u8, if pass { "done" } else { "predicted fail" }, b.blocks, pred, bt.ticks, j.pass as u8,
+                    tm.floor_y, tm.relief, tm.holes, tm.hole_depth, tm.terrain_in_box, tm.tree_in_box, tm.water_in_box, tm.clear, (cpu_ns() - t0) as f64 / 1e6).unwrap();
+            }
+        }
         "run" => {
             let data = std::fs::read(&args[2]).unwrap_or_else(|e| panic!("{}: {e}", args[2]));
             let (mut repeat, mut only, mut trace) = (1u32, String::new(), false);
