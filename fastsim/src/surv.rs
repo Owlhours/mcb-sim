@@ -103,8 +103,11 @@ impl Default for Model {
     fn default() -> Model { Model { base: 0.0, k_depot: 1.0, w_clear: 0.0, w_tree: 0.0, w_holes: 0.0, w_hole_depth: 0.0, w_water: 0.0, w_relief: 0.0 } }
 }
 impl Model {
-    /// The weights fitted to the Java rows (see README); until fitted, the plain depot run.
-    pub fn fitted() -> Model { Model::default() }
+    /// The weights fitted to the Java rows: j0a (43 smallest dev130 builds, wseed 1000, mobs off, stage-A switches),
+    /// log-space least squares with non-negative weights (/work/tools/fitfs.py): geo 1.07, sd(log) 0.40, leave-one-out
+    /// geo 1.09 sd 0.45. The depot run scaled alone does almost as well (sd 0.44): most of the survival cost is a
+    /// factor ~3 on the whole build (the client rules, the hut walks, the survey), not the terrain terms.
+    pub fn fitted() -> Model { Model { base: 0.0, k_depot: 2.989, w_clear: 7.658, w_tree: 0.0, w_holes: 0.0, w_hole_depth: 1.863, w_water: 0.0, w_relief: 0.0 } }
     /// Verdict terms: none yet (the depot verdict stands).
     pub fn passes(&self, _t: &Terms) -> bool { true }
     pub fn set(&mut self, k: &str, v: f64) {
