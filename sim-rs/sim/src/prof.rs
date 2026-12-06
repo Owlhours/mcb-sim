@@ -45,3 +45,49 @@ pub fn finish(path: &str) {
     for k in 0..n { let a = unsafe { SAMPLES[k] }; out.push_str(&format!("{:x}\n", a.wrapping_sub(base))); }
     let _ = std::fs::write(path, out);
 }
+
+// MCSIM_SEGVTRACE=1: on SIGSEGV (a stack overflow), scan the stack above the faulting stack pointer for words that
+// point into the executable and write their offsets to stderr (one per line, "segv <hex>"): `tools/prof.py`'s
+// symbol table names them. Replaces the runtime's overflow message; for debugging only.
+static mut EXE: (usize, usize) = (0, 0);
+extern "C" { fn write(fd: i32, buf: *const std::ffi::c_void, n: usize) -> isize; fn _exit(code: i32) -> !; fn sigaltstack(ss: *const StackT, old: *mut StackT) -> i32; }
+#[repr(C)]
+struct StackT { sp: usize, flags: i32, size: usize }
+extern "C" fn on_segv(_sig: i32, _info: *const u8, ctx: *const u8) {
+    unsafe {
+        let rip = *(ctx.add(168) as *const usize);
+        let rsp = *(ctx.add(160) as *const usize);
+        let (lo, hi) = EXE;
+        let mut buf = [0u8; 32];
+        let mut put = |a: usize| {
+            let mut n = 0; buf[n..n + 5].copy_from_slice(b"segv "); n += 5;
+            let v = a - lo; let mut d = [0u8; 16]; let mut k = 0; let mut x = v;
+            loop { d[k] = b"0123456789abcdef"[x & 15]; k += 1; x >>= 4; if x == 0 { break; } }
+            while k > 0 { k -= 1; buf[n] = d[k]; n += 1; } buf[n] = b'\n'; n += 1;
+            write(2, buf.as_ptr() as *const std::ffi::c_void, n);
+        };
+        if rip >= lo && rip < hi { put(rip); }
+        // the stack grows down: frames of the recursion are above rsp (the guard page is below)
+        let mut p = rsp + 4096;
+        for _ in 0..(256 << 10) / 8 { let w = *(p as *const usize); if w >= lo && w < hi { put(w); } p += 8; }
+        _exit(134);
+    }
+}
+pub fn segv_trace() {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let exe = std::fs::read_link("/proc/self/exe").map(|p| p.display().to_string()).unwrap_or_default();
+    let mut lo = usize::MAX; let mut hi = 0;
+    for l in maps.lines().filter(|l| l.ends_with(&exe)) {
+        let r = l.split_whitespace().next().unwrap_or("");
+        if let Some((a, b)) = r.split_once('-') { lo = lo.min(usize::from_str_radix(a, 16).unwrap_or(lo)); hi = hi.max(usize::from_str_radix(b, 16).unwrap_or(hi)); }
+    }
+    unsafe { EXE = (lo, hi); }
+    let alt: &'static mut [u8] = Box::leak(vec![0u8; 1 << 20].into_boxed_slice());
+    let ss = StackT { sp: alt.as_mut_ptr() as usize, flags: 0, size: alt.len() };
+    unsafe { sigaltstack(&ss, std::ptr::null_mut()); }
+    // (glibc's struct sigaction: handler, mask, flags, restorer)
+    #[repr(C)]
+    struct GlibcSigaction { handler: usize, mask: [u64; 16], flags: i32, restorer: usize }
+    let act = GlibcSigaction { handler: on_segv as *const () as usize, mask: [0; 16], flags: 4 | 0x08000000, restorer: 0 }; // SA_SIGINFO | SA_ONSTACK
+    unsafe { let f = sigaction as unsafe extern "C" fn(i32, *const Sigaction, *mut Sigaction) -> i32; let f: unsafe extern "C" fn(i32, *const GlibcSigaction, *mut u8) -> i32 = std::mem::transmute(f); f(11, &act, std::ptr::null_mut()); f(7, &act, std::ptr::null_mut()); }
+}

@@ -186,6 +186,7 @@ impl Sim {
 
     // ------------------------------------------------------------------ the tick
     pub fn tick(&mut self) {
+        stack_guard();
         self.ticks += 1;
         self.pl.yaw = self.yaw;
         self.pl.pitch = self.pitch;
@@ -822,4 +823,19 @@ impl Sim {
     pub fn allow_item_use(&mut self, on: bool) { self.pl.allow_item_use = on; }
 
     pub fn admin_teleport(&mut self, x: f64, y: f64, z: f64) { self.pl.teleport(x, y, z); }
+}
+
+/// Java's StackOverflowError: a panic with this payload instead of the process's abort when the stack is nearly used
+/// up (the depth at the first call is the base; 6 MB deeper, of the main thread's usual 8 MB, is a runaway recursion).
+/// The bot's and the runners' catches let it through (Java catches RuntimeException there, not Error): the run ends
+/// with no row, as a Java run would (the ladder writes no row for a job that threw).
+pub struct StackOverflow;
+#[inline]
+pub fn stack_guard() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static BASE: AtomicUsize = AtomicUsize::new(0);
+    let here = 0u8;
+    let sp = &here as *const u8 as usize;
+    let b = BASE.load(Ordering::Relaxed);
+    if b == 0 { BASE.store(sp, Ordering::Relaxed); } else if b > sp && b - sp > 6 << 20 { std::panic::panic_any(StackOverflow); }
 }

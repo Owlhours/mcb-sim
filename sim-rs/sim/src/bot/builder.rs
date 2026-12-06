@@ -64,6 +64,7 @@ impl Bot {
         match r {
             Ok(()) => self.status = "done".to_string(),
             Err(e) => {
+                if e.downcast_ref::<crate::sim::StackOverflow>().is_some() { std::panic::resume_unwind(e); }
                 if e.downcast_ref::<OutOfTime>().is_some() {
                     self.status = if self.died { "died".to_string() } else if self.ticks >= self.max_ticks { "out of time".to_string() } else { "wall limit".to_string() };
                 } else {

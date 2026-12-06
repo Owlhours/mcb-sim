@@ -19,10 +19,11 @@ fn main() {
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
     // the time limit is a panic payload: keep it quiet
     std::panic::set_hook(Box::new(|info| {
-        if info.payload().downcast_ref::<bot::OutOfTime>().is_none() { eprintln!("panic: {info}"); }
+        if info.payload().downcast_ref::<bot::OutOfTime>().is_none() && info.payload().downcast_ref::<sim::StackOverflow>().is_none() { eprintln!("panic: {info}"); }
     }));
     let prof_path = std::env::var("MCSIM_PROF").ok();
     if prof_path.is_some() { prof::start(); }
+    if std::env::var("MCSIM_SEGVTRACE").is_ok() { prof::segv_trace(); }
     match args[1].as_str() {
         "selfcheck" => {
             let tb = tables::t();

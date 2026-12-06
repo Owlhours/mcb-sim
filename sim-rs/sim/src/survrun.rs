@@ -225,6 +225,7 @@ fn unmake(b: Bot) -> Parts { let Bot { c, g, oracle, .. } = b; Parts { sim: c, g
 fn guarded(b: &mut Bot, f: impl FnOnce(&mut Bot)) -> Option<String> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(b))) {
         Ok(()) => None,
+        Err(e) if e.downcast_ref::<crate::sim::StackOverflow>().is_some() => std::panic::resume_unwind(e),
         Err(e) => Some(if e.downcast_ref::<crate::bot::OutOfTime>().is_some() { String::new() } else if let Some(s) = e.downcast_ref::<String>() { s.clone() } else if let Some(s) = e.downcast_ref::<&str>() { s.to_string() } else { "?".into() }),
     }
 }
@@ -680,7 +681,15 @@ pub fn surv_main(args: &[String]) -> i32 {
             let h = &site.hut;
             site.world.mobs = Some(Box::new(crate::mobs::Mobs::new(&site.world, seed, wseed, (h.min_x, h.floor_y - 1, h.min_z, h.max_x, h.floor_y + 3, h.max_z), &biome)));
         }
-        let (o, mut cols, orc) = run(site, &target, ticks, verbose, oracle);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(site, &target, ticks, verbose, oracle)));
+        let (o, mut cols, orc) = match r {
+            Ok(v) => v,
+            Err(e) if e.downcast_ref::<crate::sim::StackOverflow>().is_some() => {
+                eprintln!("{} StackOverflowError: no row (as a Java run that throws one)", &h[..8.min(h.len())]);
+                oracle = crate::oracle::Oracle::new(); bad += 1; continue;
+            }
+            Err(e) => std::panic::resume_unwind(e),
+        };
         oracle = orc;
         for (k, v) in cols.0.iter_mut() {
             if k == "biome" { *v = biome.clone(); }

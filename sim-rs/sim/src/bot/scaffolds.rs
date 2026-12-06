@@ -50,6 +50,9 @@ impl Bot {
 
     /// Builder.undoRope (q-improve ROPE_LITTER: marks the taking-in for behind_pace) around Scaffolds.undoRope.
     pub fn undo_rope(&mut self) {
+        // (remove_scaffold -> break_block -> find_break -> tunnel_to -> undo_rope -> remove_scaffold can recurse
+        // without end, in Java as here: 1 of 784 round-2 runs, 26e576ef wseed 1001 seed 0 base arm)
+        crate::sim::stack_guard();
         let was = self.mi.undoing_rope;
         self.mi.undoing_rope = true;
         self.undo_rope0();
