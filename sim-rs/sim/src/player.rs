@@ -124,6 +124,16 @@ pub struct Player {
     first_tick: bool, pub swimming: bool,
 }
 
+fn fluid_log() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("MCSIM_FLUIDLOG").is_some())
+}
+
+fn fluid_log_all() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("MCSIM_FLUIDLOG").map(|v| v == "2").unwrap_or(false))
+}
+
 fn scaffolding_item() -> u16 {
     static V: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
     *V.get_or_init(|| *t().item_by_name.get("scaffolding").unwrap())
@@ -239,8 +249,12 @@ impl Player {
         // (survival) Entity.baseTick: wasEyeInWater, updateFluidInteraction (heights, eyes, currents), updateSwimming
         if w.survival {
             self.was_eye_in_water = self.eye_water;
+            let was = self.was_touching_water;
             self.update_fluid_interaction(w);
             self.update_swimming(w);
+            // (diagnostic MCSIM_FLUIDLOG=1: the in-water transitions)
+            if self.was_touching_water && fluid_log_all() { eprintln!("FLUIDT t={} {:.4} {:.4} {:.4} vel {:.5} {:.5} {:.5} og {} air {} hw {:.3} eye {}", self.tick_count, self.pos[0], self.pos[1], self.pos[2], self.vel[0], self.vel[1], self.vel[2], self.on_ground, self.air, self.water_height, self.eye_water); }
+            if was != self.was_touching_water && fluid_log() { eprintln!("FLUID t={} {} water at {:.3} {:.3} {:.3} vel {:.5} {:.5} {:.5} air {}", self.tick_count, if was { "out of" } else { "into" }, self.pos[0], self.pos[1], self.pos[2], self.vel[0], self.vel[1], self.vel[2], self.air); }
         }
         // (survival) Entity.baseTick: burning (on_fire every 20 ticks of remainingFireTicks, not while in lava)
         if w.survival && self.fire_ticks > 0 {

@@ -73,6 +73,13 @@ Water / lava behaviour and the player in fluids, ported from the vanilla 26.2 so
   player stream's per-tick dy matches the model exactly over hundreds of ticks (landing -> vy -0.005; jumpInLiquid
   +0.04 -> 0.035, 0.023, 0.0134, 0.00572, 0 (|v| < 0.003), -0.005, -0.009, -0.0122 ...; falling in: -0.23053 ->
   -0.18942 -> -0.15654 (x0.8 - 0.005)); walking on the bottom with depth strider converges to the land speed 0.2158.
+- End to end (rebased on `survival` 626a90c with the BOT half): `mcsim surv` on the 43 j0a builds, without / with
+  this branch: only e04823a5 (the one Java build with water: 7074 water ticks, drowned once) changes: water_ticks
+  91 -> 2418 (Java 7074), under_ticks 2 -> 1893 (5628), min_air 299 -> -19 (-19), drown damage 0 -> 5.8 (27.5, a
+  death). The sim's bot walks into the same pond (tick 14504 vs Java 14389, 2 cells away) and the per-tick hop
+  pattern on its bottom (MCSIM_FLUIDLOG=2) is the Java trace's to the printed digits (dy 0.035 0.023 0.0134 0.00572 0
+  -0.005 ... period 12 ticks). Verdicts vs Java unchanged elsewhere (31/43 same in this run, both binaries).
+- Diagnostics: MCSIM_FLUIDLOG=1 prints the player's in/out-of-water transitions, =2 every tick in water.
 - Depot: base (8a816fd) vs this branch on 16 builds (6 sv43 + 10 dev130): identical rows except the wall/cpu ms
   columns. place_check 0 of 139 failed, redstone_check 30/30, basic_check 65/66 (the pre-existing sign FAIL),
   surv_check 0 failed, `mcsim survsite` 43/43 identical.
@@ -91,6 +98,7 @@ Water / lava behaviour and the player in fluids, ported from the vanilla 26.2 so
 - Lava flow uses the level random (x4 delay draw): Java's level random is drawn by other things too.
 
 ## For the integrator / BOT half
+- survrun.rs (BOT's file, one line, own commit): under_ticks now counts `is_under_water()`.
 - `SurvivalRun.tickStats`: water_ticks = `sim.pl.in_fluid(&sim.w, false)` (isInWater), under_ticks =
   `sim.pl.is_under_water()` (isUnderWater - NOT `eye_in_water`, which is isEyeInFluid), min_air = `sim.pl.air`.
   swim_dist: horizontal distance while in_fluid.
