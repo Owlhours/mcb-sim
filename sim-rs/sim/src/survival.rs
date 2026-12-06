@@ -478,8 +478,9 @@ impl SurvSite {
 pub struct SurvCols(pub Vec<(String, String)>);
 
 /// (bot half) Runs one build in the survival env on a loaded site.
-pub fn run(_site: SurvSite, _target: &crate::build::Target, _tick_limit: i64, _verbose: bool, oracle: crate::oracle::Oracle) -> (crate::build::Outcome, SurvCols, crate::oracle::Oracle) {
-    (crate::build::Outcome::default(), SurvCols::default(), oracle)
+/// (The bot half is in survrun.rs.)
+pub fn run(site: SurvSite, target: &crate::build::Target, tick_limit: i64, verbose: bool, oracle: crate::oracle::Oracle) -> (crate::build::Outcome, SurvCols, crate::oracle::Oracle) {
+    crate::survrun::run(site, target, tick_limit, verbose, oracle)
 }
 
 /// SurvivalRun's world start after the hut (before `env.join`): the clock at MCB_SURV_TIME (default 1000), the

@@ -333,8 +333,8 @@ impl Bot {
         if !power_bit(8) { return true; }
         if self.power_whole.is_none() {
             let cw = &self.c.w;
-            let mut w = crate::world::World::new(cw.x0, cw.y0, cw.z0, cw.nx, cw.ny, cw.nz, cw.ground_top, cw.max_y);
-            w.cells = cw.cells.clone();
+            // (World::copy_cells: the same cells and outside rule - a terrain world has no flat ground outside)
+            let mut w = cw.copy_cells();
             for j in 0..self.g.tgt.len() {
                 let t = self.g.tgt[j];
                 if t != 0 { w.put_raw(crate::geom::p(self.g.x_of(j), self.g.y_of(j), self.g.z_of(j)), t); }

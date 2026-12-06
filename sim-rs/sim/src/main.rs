@@ -34,6 +34,8 @@ fn main() {
         }
         // (survival, world half) the site setup checked against Java rows: survival.rs survsite_main
         "survsite" => { std::process::exit(survival::survsite_main(&args[2..])); }
+        // (survival env, bot half) runs builds in the survival env: survrun.rs surv_main
+        "surv" => { std::process::exit(survrun::surv_main(&args[2..])); }
         "detect" => {
             // the derailment rules over stored timelines (--timeline / --timeline-dir output)
             for f in &args[2..] {
