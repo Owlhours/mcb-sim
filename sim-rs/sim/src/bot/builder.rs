@@ -302,7 +302,7 @@ impl Bot {
         if !self.c.on_ground() { self.settle(); }
         let (cx, cy, cz) = (self.cx(), self.cy(), self.cz());
         if self.g.inside(cx, cy, cz) && self.plain_way_out(cx, cy, cz) { return; }
-        let st = super::state::Stance { x: self.stock[0].chest_x, y: self.g.oy, z: self.stock[0].chest_z + 1, lean: -1, ..Default::default() };
+        let st = super::state::Stance { x: self.stand_x(&self.stock[0]), y: self.stand_y(&self.stock[0]), z: self.stand_z(&self.stock[0]), lean: -1, ..Default::default() };
         let ok = self.go_to(&st);
         self.undo_rope();
         if self.verbose { self.log(&format!("came down to the chests for the last clean-up: {}", if ok { "ok" } else { "no way" })); }
@@ -718,8 +718,10 @@ impl Bot {
         if self.mi.undoing_rope && self.rope_litter_high() { return false; }
         if self.behind { return true; }
         if self.cells_total < 0 { self.cells_total = self.g.tgt.iter().filter(|&&t| t != 0).count() as i64; }
+        // CLIENT_PACE (client sites; MCB_CLIENT_PACE=off restores the old way): a client build counts as behind its pace from the start
+        if !self.depot && super::client::client_pace() { self.behind = true; return true; }
         // DEPOT_PACE (q-improve): a depot build of DEPOT_PACE_MIN target cells or more counts as behind from the start
-        if sw.depot_pace && self.cells_total >= sw.depot_pace_min { self.behind = true; return true; }
+        if self.depot && sw.depot_pace && self.cells_total >= sw.depot_pace_min { self.behind = true; return true; }
         if self.cells_placed < 300.max(self.cells_total / 50) { return false; }
         static PCT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
         let pct = *PCT.get_or_init(|| std::env::var("MCSIM_ROPEPACE").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
@@ -731,7 +733,7 @@ impl Bot {
     /// rope itself) stand.
     fn rope_litter_high(&mut self) -> bool {
         let n0 = crate::sw::sw().rope_litter;
-        if n0 < 0 || self.cleaning || self.main_done { return false; }
+        if n0 < 0 || !self.depot || self.cleaning || self.main_done { return false; }
         let tb = t();
         let mut n = -(self.rope.len() as i64);
         for i in self.scaffold.keys() { if !tb.scaffolding[self.g.cur[i as usize] as usize] { n += 1; } }
@@ -786,6 +788,16 @@ impl Bot {
     fn standing_right(&self) -> i64 { (0..self.g.tgt.len()).filter(|&i| self.g.tgt[i] != 0 && self.matches(self.g.cur[i], self.g.tgt[i])).count() as i64 }
     fn deferred_pass_inner(&mut self, traps: bool) { let _ag = super::nav::act("put-off cells");
         if self.time_short() { if let Some(c) = self.causes.as_mut() { c.time_cut = true; } return; }
+        // RETRY_SCAF (client sites): a cell skipped for the bot's own scaffolding in it is taken up again once that is gone
+        if !self.cl.skip_scaffold.is_empty() {
+            for i in self.cl.skip_scaffold.keys() {
+                if self.scaffold.contains(i) { continue; }
+                self.cl.skip_scaffold.remove(i);
+                if !self.skipped[i as usize] { continue; }
+                self.skipped[i as usize] = false; self.skipped_cells -= 1;
+                if self.needs(i as usize) { self.deferred.add(i); self.cl.scaf_retried += 1; }
+            }
+        }
         if self.verbose { self.log(&format!("PHASE deferred cells{}: {} | scaffold blocks standing: {}", if traps { " (traps accepted)" } else { "" }, self.deferred.len(), self.scaffold.len())); }
         self.accept_traps = traps;
         // The original picks, again and again, the first of the nearest cells not yet visited (a quadratic scan).
@@ -1212,6 +1224,7 @@ impl Bot {
         let (x, y, z) = (self.g.x_of(i), self.g.y_of(i), self.g.z_of(i));
         // (q-improve/q3c: drops are picked up only where the supply is finite)
         if crate::sw::sw().stage >= 1 { self.reclaim_loose(); self.collect_drops(0, false); }
+        self.ask_for_loose(y);
         let tg = self.g.tgt[i];
         let sp = self.spec(tg);
         if !sp.placeable { self.skip(i, &format!("cannot be placed by hand: {}", tb.binfo(tg).name)); return SKIP; }
@@ -1221,7 +1234,7 @@ impl Bot {
                 let kept = self.kept_for_exit;
                 if !self.remove_scaffold(i) {
                     if self.kept_for_exit > kept { self.defer_why = "own way out stands in the cell"; return DEFER; }
-                    self.skip(i, "scaffold in the way"); return SKIP;
+                    self.skip(i, "scaffold in the way"); if !self.depot && super::client::retry_scaf() { self.cl.skip_scaffold.add(i as i32); } return SKIP;
                 }
             }
             else if sp.multi && same_block(w, tg) { self.defer_why = "top-up failed"; return if self.top_up(x, y, z, tg, &sp) { PLACED } else { DEFER }; }
@@ -1259,7 +1272,8 @@ impl Bot {
             self.power_wait.insert(i as i32);
             self.defer_why = POWER_WHY; return DEFER;
         }
-        let loose_now = self.count(self.scaffold_item);
+        // (LOOSE_ALL: the loose blocks carried are all kinds together; one kind on a depot site)
+        let loose_now = if super::client::loose_all() { self.loose_carried() } else { self.count(self.scaffold_item) };
         let qi = crate::sw::sw().stage >= 1;
         if qi && loose_now < 12 && !self.stranded { let _ = self.loose_in_stock(); }   // (askLow: no one to ask; looseInStock may latch PICKUP)
         if self.count(sp.item) == 0 || (loose_now < 12 && !self.stranded && (!qi || self.loose_in_stock())) {

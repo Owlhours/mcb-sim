@@ -87,7 +87,7 @@ impl Bot {
         self.hang_free = (self.main_done && self.hang_retry) || (0..6).all(|d| { let (nx, ny, nz) = (x + DX[d], y + DY[d], z + DZ[d]); !self.g.inside(nx, ny, nz) || self.g.tgt[self.g.idx(nx, ny, nz)] == 0 });
         // 0. on top of the block below the cell itself, placing underfoot with a jump
         if !breaking && self.self_placeable(x, y, z, sp.unwrap()) && !self.bad_stand.contains(&self.g.idx_raw(x, y, z)) && (self.cx() - x).abs() + (self.cz() - z).abs() <= 3 && self.cy() >= y - 1
-            && { let _tg = super::nav::tag("st0_self"); self.route(x, y, z, 600) } {
+            && (self.depot || !super::client::mine_budget() || self.self_way_down(x, y, z)) && { let _tg = super::nav::tag("st0_self"); self.route(x, y, z, 600) } {
             self.n_self += 1;
             return Some(Stance { x, y, z, lean: -1, cost: self.nav.goal_cost, ..Default::default() });
         }

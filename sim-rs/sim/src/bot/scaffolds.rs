@@ -83,9 +83,12 @@ impl Bot {
             // (candidate `ropefar3`, from E's rope study: the same in every build, at 3 blocks; `behind_pace` is still asked
             // first, so its latch moves as before)
             // TAKE_BACK (q3c; with KEEP_NEAR + KEEP_BACK too): with a finite supply the bot walks back for its way
+            // ROPE_OUT (client sites; off with MCB_NO_ROPEOUT): a way with pieces outside the box is taken down now
+            let out = super::client::rope_out() && !self.depot && !self.cleaning && self.rope_outside()
+                && (self.cx() - e[4]).abs() + (self.cy() - e[5]).abs() + (self.cz() - e[6]).abs() <= super::client::rope_out_d();
             let sw = crate::sw::sw();
             let take_back = crate::rev::rev().rope_far && sw.stage >= 2 && (sw.take_back || (sw.keep_near && sw.keep_back)) && self.pickup_mode();
-            if !take_back && !there && !self.cleaning && !self.main_done && crate::rev::rev().rope_far && crate::ckpt::armed(self.ticks) && (self.behind_pace() || crate::cand::on("ropefar3")) {
+            if !take_back && !(out && super::client::rope_out_fartoo()) && !there && !self.cleaning && !self.main_done && crate::rev::rev().rope_far && crate::ckpt::armed(self.ticks) && (self.behind_pace() || crate::cand::on("ropefar3")) {
                 let far = if crate::cand::on("ropefar3") { 3 } else { rope_far() };
                 if (self.cx() - e[4]).abs() + (self.cy() - e[5]).abs() + (self.cz() - e[6]).abs() >= far {
                     self.rope_orphaned += self.rope.len() as i64;
@@ -103,6 +106,12 @@ impl Bot {
                 if !there && self.cleaning && !self.no_scaffold_nav && self.c.on_ground() && crate::rev::rev().hung_back && crate::ckpt::armed(self.ticks)
                     && hung_worth(self.rope.len() as i64, (e[5] - self.g.oy).max(1) as i64) && self.behind_pace() {
                     there = self.hung_way_back(e[4], e[5], e[6]);
+                }
+                // ROPE_OUT: the same climb back in the main pass, from where the bot is now (close by, mostly)
+                if out && super::client::rope_out_climb() && !there && !self.no_scaffold_nav && self.c.on_ground() && !self.g.in_box(bx, by, bz) && by - self.g.oy >= super::client::rope_out_h() {
+                    self.cl.rope_out_climbs += 1;
+                    there = self.hung_way_back(e[4], e[5], e[6]);
+                    if there { self.cl.rope_out_back += 1; }
                 }
             }
             let mut ok = false;
@@ -158,8 +167,10 @@ impl Bot {
                 self.no_scaffold_nav = nsn; self.keep_rope = kr;
                 if !ok && self.scaffold.contains(cell) && self.c.on_ground() && self.cx() == bx && self.cy() == by + 1 && self.cz() == bz && self.c.pl.health >= 18.0
                     && !(self.nostrand() && self.strands_without(cell as usize)) {
-                    // (fallSlack16: only the fall-damage rule reads it, and the depot has none)
+                    // (fallSlack16: only the fall-damage rule, Rules.fallDamage, reads it)
+                    self.cl.fall_slack16 = super::client::env_int("MCB_STEPOFF_FALL16", 16);
                     ok = self.break_underfoot(bx, by + 1, bz, bx, by, bz);
+                    self.cl.fall_slack16 = 0;
                     if ok { self.mi.step_off_falls += 1; }
                 }
                 if ok { self.mi.step_offs += 1; }
@@ -435,7 +446,10 @@ impl Bot {
             if !self.scaffold.contains(i) { return true; }
             if !self.c.on_ground() { self.settle(); }
             let e = self.c.eye();
-            let here_ok = self.going_away.is_none() || self.safe_after_removal(self.cx(), self.cy(), self.cz());
+            let mut here_ok = self.going_away.is_none() || self.safe_after_removal(self.cx(), self.cy(), self.cz());
+            // HANGGUARD (client sites): not while standing on a scaffolding piece that hangs near this column, high enough
+            // for the fall to hurt - the column's fall takes the piece along
+            if here_ok && crate::sw::sw().hang_guard && !self.depot && self.c.on_ground() && self.hangs_near(x, y, z) { here_ok = false; self.cl.hang_guards += 1; }
             if !here_ok { self.unsafe_spots += 1; self.bad_stand.insert(self.g.idx_raw(self.cx(), self.cy(), self.cz())); }
             if here_ok && self.find_break(x, y, z, e[0], e[1], e[2]) {
                 let mut top = y;
@@ -507,6 +521,8 @@ impl Bot {
                 self.restock(self.g.oy + self.g.sy);
                 self.check_scaffold();
             }
+            // CLEAN_CHECK (client sites; off with MCB_NO_CLEANCHECK): what is carried and in the containers is looked at every round
+            else if super::client::clean_check() && !self.depot { self.check_scaffold(); }
             // (candidate `magmasneak`) the clean-up walks the same floors as the main pass: hurt, it steps aside and
             // recovers as it does there before going on to the next piece
             if rv.a1 && crate::rev::rev().magma_sneak && crate::ckpt::armed(self.ticks) { self.guard_health(); }

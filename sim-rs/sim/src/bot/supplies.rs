@@ -12,9 +12,10 @@ impl Bot {
     fn temp_slots_wanted(&self, need: &Need) -> i32 {
         let mut n = 0;
         for &(it, want) in need.0.iter() {
-            if !(it == self.scaffold_item || it == self.tower_item) || self.in_depot(it) == 0 { continue; }
+            if !(self.is_loose(it) || it == self.tower_item) || self.in_depot(it) == 0 { continue; }
             let m = want - self.count(it);
-            if m > 0 { n += (m.min(self.in_depot(it)) + 63) / 64; }
+            let max = t().items[it as usize].stack as i32;
+            if m > 0 { n += (m.min(self.in_depot(it)) + max - 1) / max; }
         }
         n
     }
@@ -28,6 +29,7 @@ impl Need {
     fn index_of(&self, it: u16) -> i32 { self.0.iter().position(|e| e.0 == it).map(|k| k as i32).unwrap_or(-1) }
 }
 
+use super::client::loose_all;
 fn triplog() -> bool { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("MCSIM_TRIPLOG").is_some()) }
 
 impl Bot {
@@ -78,7 +80,42 @@ impl Bot {
         if self.count(self.scaffold_item) < 16 { self.scaffold_trips += 1; }
         need.merge(self.tower_item, want_tower);
         if self.count(self.tower_item) < 16 { self.tower_trips += 1; }
-        let reserved = (want_loose + 63) / 64 + (want_tower + 63) / 64;
+        #[allow(unused_mut)]
+        let mut reserved = (want_loose + 63) / 64 + (want_tower + 63) / 64;
+        // (client mod sites) the loose block in use is running out in the containers: take the next kind along
+        if self.loose_states.len() > 1 && self.count(self.scaffold_item) + self.in_depot(self.scaffold_item) < want_loose {
+            // LOOSE_ALL: the other kinds it carries stay with it (not put back to make room) and count; the next kind
+            // is one it carries, if any
+            let loose_all = loose_all();
+            let mut have = self.count(self.scaffold_item) + self.in_depot(self.scaffold_item);
+            if loose_all {
+                for k in 0..self.loose_states.len() {
+                    let it = tb.item[self.loose_states[k] as usize];
+                    if it == self.scaffold_item || self.count(it) == 0 || need.contains(it) { continue; }
+                    need.put(it, self.count(it));
+                    reserved += (self.count(it) + 63) / 64;
+                    have += self.count(it);
+                }
+            }
+            if have < want_loose {
+                let mut pass = if loose_all { 0 } else { 1 };
+                while pass < 2 {
+                    let mut pick = 0u16;
+                    for k in 0..self.loose_states.len() {
+                        let it = tb.item[self.loose_states[k] as usize];
+                        if it == self.scaffold_item || self.in_depot(it) == 0 || (pass == 0 && self.count(it) == 0) { continue; }
+                        pick = it;
+                        break;
+                    }
+                    if pick == 0 { pass += 1; continue; }
+                    let add = if loose_all { want_loose - (have - self.count(pick)) } else { want_loose };
+                    let was = need.get_or0(pick);
+                    need.put(pick, if loose_all { was.max(add) } else { was + add });
+                    reserved += if loose_all { (was.max(add) + 63) / 64 - (was + 63) / 64 } else { (want_loose + 63) / 64 };
+                    break;
+                }
+            }
+        }
         for cell in self.deferred.keys() {
             let cu = cell as usize;
             if !self.main_done || !self.needs(cu) || slots_used >= 16 { continue; }
@@ -218,7 +255,7 @@ impl Bot {
             if swap && first.item != listed[k] { k += 1; continue; }
             // RESTOCK_GUARD (m0, bridging): after 20 rounds at the same stack the bot goes on with what it has
             if k == last_k { rounds_k += 1; if rounds_k > 20 && crate::sw::sw().restock_guard { k += 1; continue; } } else { last_k = k; rounds_k = 0; }
-            let (ax, ay, az) = (first.chest_x, self.g.oy, first.chest_z + 1);
+            let (ax, ay, az) = (self.stand_x(&first), self.stand_y(&first), self.stand_z(&first));
             if !(self.cx() == ax && self.cy() == ay && self.cz() == az) {
                 let mut ok = false;
                 let mut attempt = 0;
@@ -244,7 +281,7 @@ impl Bot {
                 self.stranded = false;
             }
             self.settle();
-            self.look_at(first.chest_x as f64 + 0.5, first.chest_y as f64 + 0.45, first.chest_z as f64 + 0.7);
+            self.look_at(self.look_x(&first), self.look_y(&first), self.look_z(&first));
             self.c.click_use();
             self.tick();
             if !self.c.container_open() { self.tick(); if !self.c.container_open() { k += 1; continue; } }
@@ -256,6 +293,7 @@ impl Bot {
                 inv += 1;
                 let st = self.c.pl.inv[iv];
                 if st.count == 0 { continue; }
+                if self.cl.keep.contains(&st.item) { continue; }
                 if let Some(want) = need.get(st.item) { if self.count(st.item) - (st.count as i32) < want { continue; } }
                 let menu_slot = if iv < 9 { 81 + iv } else { 54 + (iv - 9) };
                 if menu_slot >= self.c.menu_slots() { break; }
@@ -265,7 +303,7 @@ impl Bot {
                 if self.c.pl.inv[iv].count == 0 || self.c.pl.inv[iv].count != before { deposited = true; }
             }
             let mut unneeded = 0;
-            for iv in 0..36 { let st = self.c.pl.inv[iv]; if st.count > 0 && !need.contains(st.item) { unneeded += 1; } }
+            for iv in 0..36 { let st = self.c.pl.inv[iv]; if st.count > 0 && !need.contains(st.item) && !self.cl.keep.contains(&st.item) { unneeded += 1; } }
             tidied = unneeded == 0 || self.free_slots() >= 6;
             // everything on the list that this chest holds
             for j in k..todo.len() {
@@ -282,7 +320,7 @@ impl Bot {
                 // (q3c, finite supply only) build material does not take the slots still wanted for temporary blocks, nor
                 // (PICK_ROOM) the last free slots
                 if crate::sw::sw().stage >= 2 {
-                    let loose_or_tower = s.item == self.scaffold_item || s.item == self.tower_item;
+                    let loose_or_tower = self.is_loose(s.item) || s.item == self.tower_item;
                     if self.finite_supply() && s.item != self.must_fetch && !loose_or_tower && self.free_slots() <= self.temp_slots_wanted(&need) { if j == k { self.stock[sj].count = -self.stock[sj].count - 1; } continue; }
                     let pr = crate::sw::sw().pick_room;
                     if pr > 0 && self.pickup_mode() && s.item != self.must_fetch && !loose_or_tower && self.free_slots() <= pr { if j == k { self.stock[sj].count = -self.stock[sj].count - 1; } continue; }
@@ -293,7 +331,7 @@ impl Bot {
                     let mut worst = need.index_of(s.item);
                     for iv in 0..36 {
                         let st = self.c.pl.inv[iv];
-                        if st.count == 0 || st.item == self.scaffold_item || st.item == self.tower_item { continue; }
+                        if st.count == 0 || st.item == self.scaffold_item || st.item == self.tower_item || self.cl.keep.contains(&st.item) { continue; }
                         let mut pr = need.index_of(st.item);
                         if pr < 0 { pr = i32::MAX; }
                         if pr > worst { worst = pr; victim = iv as i32; }
@@ -305,7 +343,7 @@ impl Bot {
                     }
                 }
                 // (SWAP_IN, finite supply, inventory full: a swap through the cursor - not modelled)
-                if crate::sw::sw().stage >= 2 && self.finite_supply() && self.free_slots() == 0 && (s.item == self.scaffold_item || s.item == self.tower_item) { self.c.w.unmodelled += 1; }
+                if crate::sw::sw().stage >= 2 && self.finite_supply() && self.free_slots() == 0 && (self.is_loose(s.item) || s.item == self.tower_item) { self.c.w.unmodelled += 1; }
                 self.c.click_slot(s.slot as i32, 0, CLICK_QUICK_MOVE);
                 self.tick();
                 self.stock[sj].count = self.c.menu_slot(s.slot).count as i32;

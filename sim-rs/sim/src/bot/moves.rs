@@ -106,7 +106,7 @@ impl Bot {
     pub fn way_out(&mut self, x: i32, y: i32, z: i32, breaking: bool) -> bool { let _tg = super::nav::tag("way_out");
         let rv = crate::rev::rev();
         self.trap_checks += 1;
-        let (ax, ay, az) = (self.stock[0].chest_x, self.g.oy, self.stock[0].chest_z + 1);
+        let (ax, ay, az) = (self.stand_x(&self.stock[0]), self.stand_y(&self.stock[0]), self.stand_z(&self.stock[0]));
         let kept = self.keep_route();
         self.nav.start_h = 0;
         let keep = self.nav.mine;
@@ -161,12 +161,14 @@ impl Bot {
             if rv.a1 { self.nav.effort = 1; }
             certain_no = !ok && self.nav.exhausted;
         }
+        self.cl.way_out_over = false;
         if !ok && breaking {
             self.nav.mine = true;
             self.nav.effort = 20;
             ok = self.nav_ask_last(rv.pf_heur, x, y, z, ax, ay, az, 60000, true);
             self.nav.effort = 1;
             certain_no = !ok && self.nav.exhausted;
+            if ok && super::client::mine_budget() && !self.depot { self.cl.way_out_over = self.over_budget(); }
         }
         // (a search that ran out of budget has not shown that there is no way: only "every reachable place was looked
         // at and none is the way" counts as shut in)
@@ -184,7 +186,7 @@ impl Bot {
     /// column in it must not pass for open.)
     pub fn plain_way_out(&mut self, x: i32, y: i32, z: i32) -> bool { let _tg = super::nav::tag("plain_way_out");
         self.trap_checks += 1;
-        let (ax, ay, az) = (self.stock[0].chest_x, self.g.oy, self.stock[0].chest_z + 1);
+        let (ax, ay, az) = (self.stand_x(&self.stock[0]), self.stand_y(&self.stock[0]), self.stand_z(&self.stock[0]));
         let kept = self.keep_route();
         self.nav.start_h = 0;
         let keep = self.nav.mine;
@@ -241,7 +243,7 @@ impl Bot {
     /// ladders, doors), 1 = only by putting up new scaffolding, 0 = not at all short of breaking through.
     pub fn exit_level(&mut self, x: i32, y: i32, z: i32) -> i32 { let _tg = super::nav::tag("exit_level");
         if self.plain_way_out(x, y, z) { return 2; }
-        let (ax, ay, az) = (self.stock[0].chest_x, self.g.oy, self.stock[0].chest_z + 1);
+        let (ax, ay, az) = (self.stand_x(&self.stock[0]), self.stand_y(&self.stock[0]), self.stand_z(&self.stock[0]));
         let kept = self.keep_route();
         self.nav.start_h = 0;
         let keep = self.nav.mine;
@@ -552,6 +554,7 @@ impl Bot {
     pub fn mine_ticks(&mut self, x: i32, y: i32, z: i32) -> i32 {
         let tb = t();
         if !self.g.inside(x, y, z) || y < self.g.oy { return -1; }
+        if !self.may_break(x, y, z) { return -1; }   // (Rules.ownBlocksOnly: nothing outside the box but the bot's own blocks)
         let w = self.g.get(x, y, z);
         if w == 0 { return 0; }
         if tb.gravity[self.g.get(x, y + 1, z) as usize] { return -1; }
@@ -668,6 +671,12 @@ impl Bot {
                 let mut keep = !st.cap && top[0] == nav::PILLAR as i32 && st.x == top[4] && st.z == top[6] && st.y > top[5] && self.cx() == top[4] && self.cz() == top[6];
                 // KEEP_NEAR (q3c, MCB_KEEP2; finite supply only): the next stance is close to where the bot stands now
                 // and not below it: the rope stays and the way goes on from here
+                // ROPE_KEEP (client sites; MCB_NO_ROPEKEEP): the next stance is close by at about the height of the rope's
+                // end, where the bot stands: the rope stays and the way goes on from its end (EG_KEEP, the same on depot
+                // sites, is not ported: refused in sw.rs)
+                if !keep && super::client::rope_keep() && !self.depot && !st.cap && (self.cx() - top[4]).abs() + (self.cz() - top[6]).abs() <= 2 && self.cy() == top[5] && self.c.on_ground()
+                    && st.y >= top[5] - 1 && (st.x - top[4]).abs() + (st.z - top[6]).abs() <= super::client::rope_keep_d()
+                    && (self.rope.len() as i32) < super::client::rope_keep_max() && self.count(self.scaffold_item) >= 8 + (st.x - top[4]).abs() + (st.z - top[6]).abs() { keep = true; self.cl.rope_kept += 1; }
                 let sw = crate::sw::sw();
                 // (m0 ROPE_STAY: no rope is kept under a new column somewhere else)
                 let new_col = sw.rope_stay && st.column > 0 && st.moss && !(st.x == top[4] && st.z == top[6]);
@@ -677,7 +686,7 @@ impl Bot {
                 // ROPE_STAY (m0, climb; finite supply only): the next stance can be walked to from here without a temporary
                 // block: the rope stays standing as the way down for later
                 if !keep && !self.keep_rope && !new_col && sw.rope_stay && (self.finite_supply() || sw.rope_stay_depot) && !self.cleaning && !self.main_done && self.c.on_ground() && self.rope.len() < 96
-                    && { let lc = if !self.pickup_mode() { i32::MAX } else { self.count(self.scaffold_item) }; lc >= 24 } && gy <= top[5] + 1000 && self.cy() <= top[5] + 1000
+                    && { let lc = if self.depot && !self.pickup_mode() { i32::MAX } else { self.count(self.scaffold_item) }; lc >= 24 } && gy <= top[5] + 1000 && self.cy() <= top[5] + 1000
                     && self.plain_way(st.x, gy, st.z, top[5] - 1000)
                     && self.plain_way_from(st.x, gy, st.z, top[4], top[5], top[6]) { keep = true; self.mi.rope_stays += 1; plain_only = true; }
                 if !keep && !self.keep_rope { self.undo_rope(); }
@@ -873,6 +882,7 @@ impl Bot {
                 // CLIMB_SWEEP (m0, climb; finite supply only): on each level of the climb, what can be placed from there goes now
                 let sw = crate::sw::sw();
                 if p_ok && sw.climb_sweep && !self.restocking && (self.finite_supply() || sw.climb_sweep_depot) { self.climb_sweep_at(&path, i, n); }
+                if !p_ok && super::client::stale_check() && !self.depot && self.count(self.scaffold_item) == 0 { self.check_scaffold(); }
                 if !p_ok { return self.fail("pillar"); }
                 i += 1;
             } else if m == nav::BRIDGE {
@@ -946,6 +956,7 @@ impl Bot {
                 let to_y = path[(j - 1) * 3 + 1];
                 if self.cleaning { self.behind_x = x; self.behind_z = z; self.step_off = true; }
                 let t_ok = self.tower(x, path[(i - 1) * 3 + 1], z, to_y);
+                if !t_ok && super::client::stale_check() && !self.depot && self.count(self.tower_item) == 0 { self.check_scaffold(); }
                 if !t_ok { return self.fail("tower"); }
                 i = j;
             } else if m == nav::GAP {

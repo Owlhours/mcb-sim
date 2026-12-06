@@ -719,7 +719,33 @@ impl Bot {
         self.machine_live && { let (x, y, z) = (self.g.x_of(cell), self.g.y_of(cell), self.g.z_of(cell)); self.piston_faces(x, y, z) }
     }
 
+    /// (Client mod sites, several loose kinds) BuildState.switchLoose: out of the loose block in use - none carried, and
+    /// none in the containers or no way to them: go on with another kind the target does not use, one carried first,
+    /// else one in the containers. True if it changed.
+    pub fn switch_loose(&mut self) -> bool {
+        if self.loose_states.len() < 2 || self.count(self.scaffold_item) > 0 || (!self.stranded && self.in_depot(self.scaffold_item) > 0) { return false; }
+        let tb = t();
+        let mut best: i32 = -1;
+        let mut pass = 0;
+        while pass < 2 && best < 0 {
+            for k in 0..self.loose_states.len() {
+                let st = self.loose_states[k];
+                let it = tb.item[st as usize];
+                if it == self.scaffold_item { continue; }
+                if if pass == 0 { self.count(it) > 0 } else { !self.stranded && self.in_depot(it) > 0 } { best = st as i32; break; }
+            }
+            pass += 1;
+        }
+        if best < 0 { return false; }
+        self.scaffold_state = best as u16;
+        self.scaffold_item = tb.item[best as usize];
+        self.mi.loose_switches += 1;
+        self.unreachable.clear();
+        true
+    }
+
     pub fn check_scaffold(&mut self) {
+        self.switch_loose();
         let mut have = self.count(self.scaffold_item) > 0;
         if !have && !self.stranded { have = self.stock.iter().any(|s| s.item == self.scaffold_item && s.count > 0); }
         if have != self.have_scaffold { self.have_scaffold = have; self.unreachable.clear(); self.log(if have { "scaffolding available again" } else { "out of scaffolding" }); }

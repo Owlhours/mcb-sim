@@ -37,7 +37,7 @@ pub struct Mi {
     /// CLIMB_SWEEP (micro climb): a sweep from a level of a climb, and the cells it leaves alone
     pub climb_sweeping: bool, pub sweep_avoid: FastSet<i32>,
     /// STEP_OFF (sl)
-    pub step_off_tries: i64, pub step_offs: i64, pub step_off_falls: i64,
+    pub loose_switches: i64, pub step_off_tries: i64, pub step_offs: i64, pub step_off_falls: i64,
     /// Supplies.collectFailed, reclaimFailed, lastReclaim
     pub collect_failed: FastMap<i32, i64>, pub reclaim_failed: FastSet<i32>, pub last_reclaim: i64,
     pub n_stilts: i64, pub stilt_fails: i64,
@@ -50,7 +50,7 @@ impl Default for Mi {
         Mi { aim_dirs: 0xF, world_edits: 0, sweep_ticks: -1, sweep_edits: -1, sweep_cell: -1, sweep_none: false, sweeps: 0, sweep_repeats: 0, aim_grid: 0,
             undoing_rope: false, litter_refused: 0, last_temp_gone: i64::MIN / 2, gate_loose: FastSet::default(), gate_strict_placed: 0, gate_close: 0, gate_loose_fallback: 0,
             pickup_latched: false, last_collect: i64::MIN / 2, scaffold_removed: 0, loose_out: 0, scaffold_peak: 0, keep_used: 0,
-            no_face_as: FastMap::default(), sf2_skips: 0, eg_swept: 0, eg_best: i64::MAX, eg_in_rounds: false, anyface_uses: 0, anyface_breaks: 0, scaf_forced: false, climb_sweeping: false, sweep_avoid: FastSet::default(), step_off_tries: 0, step_offs: 0, step_off_falls: 0, collect_failed: FastMap::default(), reclaim_failed: FastSet::default(), last_reclaim: 0, n_stilts: 0, stilt_fails: 0, rope_stays: 0, safe_undos: 0, safe_undo_fails: 0 }
+            no_face_as: FastMap::default(), sf2_skips: 0, eg_swept: 0, eg_best: i64::MAX, eg_in_rounds: false, anyface_uses: 0, anyface_breaks: 0, scaf_forced: false, climb_sweeping: false, sweep_avoid: FastSet::default(), loose_switches: 0, step_off_tries: 0, step_offs: 0, step_off_falls: 0, collect_failed: FastMap::default(), reclaim_failed: FastSet::default(), last_reclaim: 0, n_stilts: 0, stilt_fails: 0, rope_stays: 0, safe_undos: 0, safe_undo_fails: 0 }
     }
 }
 
@@ -119,11 +119,23 @@ impl Bot {
 // entities are not modelled: c.lyingItems() is empty here, as it is in the Java depot (block drops off). A run in which
 // the bot would look for drops counts `unmodelled`.
 impl Bot {
-    /// Supplies.looseCarried (one loose kind on a depot site)
-    pub fn loose_carried(&self) -> i32 { self.count(self.scaffold_item) }
+    /// Supplies.looseCarried (a depot site has one loose kind; a client site every kind of `loose_states`)
+    pub fn loose_carried(&self) -> i32 {
+        if self.loose_states.is_empty() { return self.count(self.scaffold_item); }
+        let mut n = 0;
+        for &st in &self.loose_states { n += self.count(t().item[st as usize]); }
+        n
+    }
 
-    /// Supplies.finiteSupply: are the temporary blocks to be had few enough to count? (latched)
+    /// Supplies.isLoose
+    pub fn is_loose(&self, it: u16) -> bool {
+        if it == self.scaffold_item { return true; }
+        self.loose_states.iter().any(|&st| t().item[st as usize] == it)
+    }
+
+    /// Supplies.finiteSupply: are the temporary blocks to be had few enough to count? (latched) Client sites: always.
     pub fn finite_supply(&mut self) -> bool {
+        if !self.depot { return true; }
         let sw = crate::sw::sw();
         if !sw.pickup { return false; }
         if self.mi.pickup_latched { return true; }
@@ -135,13 +147,25 @@ impl Bot {
     pub fn pickup_mode(&mut self) -> bool { crate::sw::sw().pickup && self.finite_supply() && self.free_slots() > 0 }
 
     /// Supplies.looseInStock
-    pub fn loose_in_stock(&mut self) -> bool { !self.finite_supply() || self.in_depot(self.scaffold_item) > 0 }
+    pub fn loose_in_stock(&mut self) -> bool {
+        if !self.finite_supply() || self.in_depot(self.scaffold_item) > 0 { return true; }
+        for k in 0..self.loose_states.len() { if self.in_depot(t().item[self.loose_states[k] as usize]) > 0 { return true; } }
+        false
+    }
 
     /// Supplies.thrifty
     pub fn thrifty(&mut self) -> bool {
         let sw = crate::sw::sw();
         if !sw.thrift || !self.finite_supply() { return false; }
-        let n = self.loose_carried() + self.in_depot(self.scaffold_item);
+        let mut n = self.loose_carried();
+        if self.loose_states.is_empty() { n += self.in_depot(self.scaffold_item); }
+        else {
+            for k in 0..self.loose_states.len() {
+                let it = t().item[self.loose_states[k] as usize];
+                let seen = (0..k).any(|j| t().item[self.loose_states[j] as usize] == it);
+                if !seen { n += self.in_depot(it); }
+            }
+        }
         n < sw.thrift_min
     }
 
@@ -172,7 +196,7 @@ impl Bot {
             let mut bd = f64::MAX;
             for (k, e) in li.iter().enumerate() {
                 let it = e[3] as u16;
-                if !((want_loose && it == self.scaffold_item) || (want_tower && it == self.tower_item) || (want_item && it == want)) { continue; }
+                if !((want_loose && self.is_loose(it)) || (want_tower && it == self.tower_item) || (want_item && it == want)) { continue; }
                 let (x, y, z) = (e[0], e[1], e[2]);
                 if !self.g.inside(x, y, z) || (self.cx() == x && self.cy() == y && self.cz() == z) { continue; }
                 if on_rope && (y - self.cy()).abs() > 1 { continue; }
@@ -189,7 +213,7 @@ impl Bot {
             let mut ok = self.search(x, y, z, 20000);
             // PICK_CLIMB: a heap of its own drops up on the build is climbed to with the usual ways
             if !ok && pick && sw.pick_climb && !on_rope && self.loose_carried() >= 16 {
-                let at: i32 = li.iter().filter(|e| (e[3] as u16 == self.scaffold_item || e[3] as u16 == self.tower_item) && e[1] == y && (e[0] - x).abs() <= 2 && (e[2] - z).abs() <= 2).map(|e| e[4]).sum();
+                let at: i32 = li.iter().filter(|e| (self.is_loose(e[3] as u16) || e[3] as u16 == self.tower_item) && e[1] == y && (e[0] - x).abs() <= 2 && (e[2] - z).abs() <= 2).map(|e| e[4]).sum();
                 if at >= sw.pick_climb_min { self.no_scaffold_nav = false; ok = self.search(x, y, z, 20000); }
             }
             ok = ok && self.travel();
@@ -224,7 +248,7 @@ impl Bot {
             if !self.g.inside(tx, ty, tz) || (dx == 0 && dz == 0 && dy <= -1) { continue; }
             let si = self.g.idx(tx, ty, tz);
             let cur = self.g.cur[si];
-            if !self.scaffold.contains(si as i32) || tb.scaffolding[cur as usize] || tb.item[cur as usize] != self.scaffold_item { continue; }
+            if !self.scaffold.contains(si as i32) || tb.scaffolding[cur as usize] || !self.is_loose(tb.item[cur as usize]) { continue; }
             if open && self.cuts_off(si) { continue; }
             if self.find_break(tx, ty, tz, e[0], e[1], e[2]) {
                 let cl = self.click.clone();
@@ -236,7 +260,7 @@ impl Bot {
             let mut best: i32 = -1; let mut bd = i64::MAX;
             for i in self.scaffold.keys() {
                 let cur = self.g.cur[i as usize];
-                if tb.scaffolding[cur as usize] || tb.item[cur as usize] != self.scaffold_item || self.mi.reclaim_failed.contains(&i) { continue; }
+                if tb.scaffolding[cur as usize] || !self.is_loose(tb.item[cur as usize]) || self.mi.reclaim_failed.contains(&i) { continue; }
                 let iu = i as usize;
                 let d = (self.g.x_of(iu) - x).abs() as i64 + (self.g.y_of(iu) - y).abs() as i64 * 2 + (self.g.z_of(iu) - z).abs() as i64;
                 if d < bd && d <= 48 { bd = d; best = i; }

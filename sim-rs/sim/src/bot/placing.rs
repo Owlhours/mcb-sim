@@ -317,7 +317,7 @@ impl Bot {
         if y != self.g.oy { return false; }
         for ox in -1..=1 { for oz in -1..=1 {
             if ox == 0 && oz == 0 { continue; }
-            let (sx, sz, sy) = (x + ox, z + oz, self.g.y0);
+            let (sx, sz, sy) = (x + ox, z + oz, self.g.oy - 1);   // (7255be7: g.oy - 1; was g.y0, the same in the depot)
             if !self.g.inside(sx, sy, sz) || sz < self.g.oz - 1 || self.g.get(sx, sy, sz) != self.g.ground_state || self.g.get(sx, sy + 1, sz) != 0 || self.g.get(sx, sy + 2, sz) != 0 { continue; }
             if self.g.target(sx, sy + 1, sz) != 0 || self.g.stand16(sx, sy + 1, sz) != 0 { continue; }
             let pi = self.g.idx(sx, sy, sz);
@@ -715,6 +715,7 @@ impl Bot {
         if self.cy() != y || self.g.stand16(x, y, z) != 0 || !self.g.passable(x, y + 2, z) { return false; }
         let below = self.g.get(x, y - 1, z) as usize;
         if !tb.out_full[below] || tb.interactive[below] || tb.replaceable[below] { return false; }
+        if !self.depot && super::client::mine_budget() && !self.self_way_down(x, y, z) { return false; }
         let mut yaw = self.c.yaw();
         if sp.table.is_some() {
             match self.straight_down_yaw(sp) { Some(f) => yaw = oracle::yaw_centre(f), None => return false }
