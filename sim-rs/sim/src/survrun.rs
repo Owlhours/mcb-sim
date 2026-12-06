@@ -42,12 +42,20 @@ pub struct Stats {
     pub last_dmg: String,
     /// (the per-tick hook's `lastCarried`) what the bot had at its last tick alive
     pub last_carried: Vec<(u16, i32)>,
+    // ---- round 2 (surv2): hut nights, torches, flight; the recovery metrics (every arm)
+    pub hut_nights: i64, pub torches: i64, pub flees: i64, pub flee_ticks: i64,
+    pub rec_full: i64, pub rec_part: i64, pub rec_none: i64, pub lost_kit: i64, pub lost_mat: i64, pub lost_temp: i64, pub kit_replaced: i64, pub rec_deaths: i64,
+    pub rec_ticks: i64, pub rec_wait: i64,
+    /// food items eaten during the current recovery (MCB_RECOVER: not a loss)
+    pub rec_eaten: i64,
+    pub drops: DropTracker,
 }
 impl Default for Stats {
     fn default() -> Self {
         Stats { ticks: 0, night_ticks: 0, water_ticks: 0, under_ticks: 0, min_air: 300, rain_ticks: 0, swim: 0.0, damage: 0.0, min_hp: 20.0, dmg_by: BTreeMap::new(),
             food_eaten: 0, deaths: 0, resets: 0, items_lost: 0, recovered: 0, causes: Vec::new(), tool_breaks: 0, meals: 0, sleeps: 0, bed_ticks: 0, tool_swaps: 0,
-            last_tools: -1, last_hp: -1.0, last_abs: 0.0, last_food: -1, lx: f64::NAN, lz: 0.0, last_dmg: String::new(), last_carried: Vec::new() }
+            last_tools: -1, last_hp: -1.0, last_abs: 0.0, last_food: -1, lx: f64::NAN, lz: 0.0, last_dmg: String::new(), last_carried: Vec::new(),
+            hut_nights: 0, torches: 0, flees: 0, flee_ticks: 0, rec_full: 0, rec_part: 0, rec_none: 0, lost_kit: 0, lost_mat: 0, lost_temp: 0, kit_replaced: 0, rec_deaths: 0, rec_ticks: 0, rec_wait: 0, rec_eaten: 0, drops: DropTracker::default() }
     }
 }
 
@@ -189,6 +197,11 @@ fn care(b: &mut Bot, site: &SurvSite) {
     b.cl.tools = Some(vec![it("netherite_pickaxe"), it("netherite_axe"), it("netherite_shovel"), it("netherite_hoe"), it("shears")]);
     let h = &site.hut;
     b.cl.bed = Some([h.bed_foot.0, h.bed_foot.1, h.bed_foot.2, h.stand_x, h.floor_y, h.stand_z]);
+    // (surv2) the torch item (MCB_SURV_TORCHES); bed[6..12]: the cell just inside the hut's door, the cell behind it
+    if crate::sw::sw().stage >= 7 {
+        b.cl.torch_item = if crate::survival::torch_kit() > 0 { Some(it("torch")) } else { None };
+        b.cl.hut = Some([h.wx(2, 0), h.floor_y, h.wz(2, 0), h.wx(2, 1), h.floor_y, h.wz(2, 1)]);
+    }
 }
 
 /// ClientPlanner.builder(client, grid, site, oracle, maxFall16) with the survival runner's settings (keep, ticks).
@@ -236,7 +249,8 @@ fn survey(parts: Parts, target: &Target, site: &SurvSite, container_blocks: &[i6
 
 fn install_hook(b: &mut Bot, hook: &Rc<RefCell<Stats>>) {
     let h = hook.clone();
-    b.cl.after_tick = Some(Box::new(move |sim: &Sim| { let mut st = h.borrow_mut(); st.ticks += 1; tick_stats(sim, &mut st); if !(sim.pl.health <= 0.0) { st.last_carried = carried_all(sim); } }));
+    let r2 = crate::sw::sw().stage >= 7;
+    b.cl.after_tick = Some(Box::new(move |sim: &Sim| { let mut st = h.borrow_mut(); st.ticks += 1; tick_stats(sim, &mut st); if !(sim.pl.health <= 0.0) { st.last_carried = carried_all(sim); } if r2 { st.drops.update(sim); } }));
 }
 
 /// A client tick of the runner's own (Java `client.tick()`, with its afterTick hook).
@@ -246,6 +260,7 @@ fn runner_tick(sim: &mut Sim, hook: &Rc<RefCell<Stats>>) {
     st.ticks += 1;
     tick_stats(sim, &mut st);
     if sim.pl.health > 0.0 { st.last_carried = carried_all(sim); }
+    if crate::sw::sw().stage >= 7 { st.drops.update(sim); }
 }
 
 /// SurvivalRun.revive: alive again at the hut (the same player entity; the respawn screen skipped), then 20 client ticks.
@@ -302,6 +317,25 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
     let hook = Rc::new(RefCell::new(Stats::default()));
     hook.borrow_mut().last_carried = carried(&sim);
     let mut parts = Parts { sim, grid, oracle };
+    let sw = crate::sw::sw();
+    let r2 = sw.stage >= 7;
+    // (surv2, recovery metrics) the kinds of items: kit (armour, tools, food), temporary blocks, the rest = materials
+    let mut kit_ids: Vec<u16> = keep.clone();
+    for name in crate::survival::KIT_ARMOR { let a = tb.item_by_name[name]; if !kit_ids.contains(&a) { kit_ids.push(a); } }
+    let temp_ids: Vec<u16> = vec![client_loose(target, &[]).1, tb.item_by_name["scaffolding"]];
+    // the spare-kit chest (the hut's last chest, not registered) and its access stand
+    let kit_chest = {
+        let &(a, b) = site.hut.chest_pos.last().unwrap();
+        let mut c = crate::survival::Container { pos: a, other: Some(b), ..Default::default() };
+        crate::survival::find_access(&parts.sim.w, &mut c, gx0, gz0, gx1, gz1, site.hut.floor_y);
+        c
+    };
+    // (surv2, MCSIM_MOBS) the doorway cells MCB_HUTNIGHT / MCB_FLEE wall: the mob model's walled in-hut hit acceptance
+    if r2 && parts.sim.w.mobs.is_some() {
+        let h = &site.hut;
+        let cells = [p(h.wx(2, 0), h.floor_y, h.wz(2, 0)), p(h.wx(2, 0), h.floor_y + 1, h.wz(2, 0))];
+        parts.sim.w.hut_wall = Some((cells, hut_mult_walled(), None));
+    }
     // ---- build, segment after segment (a death ends a segment)
     let (mut placed, mut broken, mut trips) = (0i64, 0i64, 0i64);
     let status: String;
@@ -320,7 +354,8 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
             Some(msg) => b.status = format!("crash: {}", if msg.is_empty() { "mcb.bot.Body$OutOfTime".to_string() } else { msg }),
         }
         placed += b.placed; broken += b.broken; trips += b.trips;
-        { let mut st = hook.borrow_mut(); st.meals += b.cl.meals; st.sleeps += b.cl.sleeps; st.bed_ticks += b.cl.night_ticks; st.tool_swaps += b.cl.tool_swaps; }
+        { let mut st = hook.borrow_mut(); st.meals += b.cl.meals; st.sleeps += b.cl.sleeps; st.bed_ticks += b.cl.night_ticks + b.cl.hut_ticks; st.tool_swaps += b.cl.tool_swaps;
+          st.hut_nights += b.cl.hut_nights; st.torches += b.cl.torches_placed; st.flees += b.cl.flees; st.flee_ticks += b.cl.flee_ticks; }
         let seg_status = b.status.clone();
         seg = seg_out(&b);
         b.cl.after_tick = None;
@@ -339,6 +374,8 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
             died_at = [pl.pos[0].floor() as i32, pl.pos[1].floor() as i32, pl.pos[2].floor() as i32];
             had = st.last_carried.clone();
         }
+        let died_tick = hook.borrow().ticks;
+        if r2 { hook.borrow_mut().drops.start(&sim_grid.sim, died_at); }
         // (env.tickServer while dead: a whole simulated tick here, counted, no statistics)
         let mut i = 0;
         while i < 20 && sim_grid.sim.pl.health <= 0.0 { sim_grid.sim.tick(); hook.borrow_mut().ticks += 1; i += 1; }
@@ -346,31 +383,77 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
         revive(&mut sim_grid.sim, &site, &hook);
         read_grid(&sim_grid.sim, &mut sim_grid.grid);
         sim_grid.sim.changes.clear();
+        let mut borrowed: Vec<(u16, i32)> = Vec::new();
+        let mut recoverer: Option<Bot> = None;
+        let mut pr;
+        if sw.recover {
+            // ---- MCB_RECOVER: back for the items until all are back, the drops despawn, or too many deaths
+            let rc = Rk { target, site: &site, container_blocks: &container_blocks, keep: &keep, tick_limit, verbose, max_deaths, kit_chest: &kit_chest, kit_ids: &kit_ids };
+            let (p4, bot, rs) = recover(sim_grid, &rc, &hook, died_at, died_tick, &had, &mut borrowed);
+            if let Some(rs) = rs { status = rs; parts = p4.unwrap_or_else(|| unmake(bot.unwrap())); break; }
+            match bot { Some(b) => { recoverer = Some(b); pr = None; } None => { pr = p4; } }
+        } else {
         // walk back and pick up (as mcbc.Job after a death)
         let ticks = hook.borrow().ticks;
         let (p3, s0, have0, _) = survey(sim_grid, target, &site, &container_blocks, &keep, ticks, &hook);
         let ticks = hook.borrow().ticks;
-        let mut r2 = builder(p3, target, s0, &container_blocks, &have0, &keep, ticks, tick_limit);
-        care(&mut r2, &site);
-        install_hook(&mut r2, &hook);
-        let _ = guarded(&mut r2, |b| { b.care_now(); b.pick_up_around(died_at[0], died_at[1], died_at[2], 18.0, 5000); });
-        r2.cl.after_tick = None;
-        let mut pr = unmake(r2);
-        if pr.sim.pl.health <= 0.0 {
+        let mut r2b = builder(p3, target, s0, &container_blocks, &have0, &keep, ticks, tick_limit);
+        care(&mut r2b, &site);
+        install_hook(&mut r2b, &hook);
+        let _ = guarded(&mut r2b, |b| { b.care_now(); b.pick_up_around(died_at[0], died_at[1], died_at[2], 18.0, 5000); });
+        r2b.cl.after_tick = None;
+        let mut p5 = unmake(r2b);
+        if p5.sim.pl.health <= 0.0 {
             // died again on the way back for its items: a death of its own
             let mut st = hook.borrow_mut();
-            st.deaths += 1;
+            st.deaths += 1; st.rec_deaths += 1;
             let c = if st.last_dmg.is_empty() { "?".to_string() } else { st.last_dmg.clone() };
             st.causes.push(c);
+            if r2 { let pl = &p5.sim.pl; let at2 = [pl.pos[0].floor() as i32, pl.pos[1].floor() as i32, pl.pos[2].floor() as i32]; st.drops.start(&p5.sim, at2); }
             drop(st);
             let mut i = 0;
-            while i < 20 && pr.sim.pl.health <= 0.0 { pr.sim.tick(); hook.borrow_mut().ticks += 1; i += 1; }
+            while i < 20 && p5.sim.pl.health <= 0.0 { p5.sim.tick(); hook.borrow_mut().ticks += 1; i += 1; }
         }
-        pr.sim.pl.equip_armor();
-        let now = carried_all(&pr.sim);
+        p5.sim.pl.equip_armor();
+        pr = Some(p5);
+        }
+        let (now, alive) = { let sim = match (&pr, &recoverer) { (Some(p), _) => &p.sim, (None, Some(b)) => &b.c, _ => unreachable!() }; (carried_all(sim), sim.pl.health > 0.0) };
+        let get = |m: &[(u16, i32)], k: u16| m.iter().find(|e| e.0 == k).map(|e| e.1).unwrap_or(0);
         let mut lost = 0i64;
-        for &(it, n) in &had { lost += 0.max(n - now.iter().find(|e| e.0 == it).map(|e| e.1).unwrap_or(0)) as i64; }
-        if lost == 0 && pr.sim.pl.health > 0.0 { hook.borrow_mut().recovered += 1; parts = pr; continue; }
+        let mut eat_allow = if sw.recover { hook.borrow().rec_eaten } else { 0 };
+        let food_ids = [tb.item_by_name["golden_carrot"], tb.item_by_name["cooked_beef"]];
+        for &(it, n) in &had {
+            let mut miss = 0.max(n + if sw.recover_judge_kit { 0 } else { get(&borrowed, it) } - get(&now, it)) as i64;
+            // (MCB_RECOVER) food it ate on the way is not lost
+            if eat_allow > 0 && miss > 0 && food_ids.contains(&it) { let d = miss.min(eat_allow); miss -= d; eat_allow -= d; }
+            lost += miss;
+        }
+        if r2 {
+            // (recovery metrics) what came back by pickup, by kind
+            let mut st = hook.borrow_mut();
+            let mut back = 0i64;
+            for &(k, n) in &had {
+                let got = n.min(0.max(get(&now, k) - get(&borrowed, k)));
+                back += got as i64;
+                let miss = (n - got) as i64;
+                if kit_ids.contains(&k) { st.lost_kit += miss; if sw.recover_judge_kit { st.kit_replaced += miss.min(0.max(get(&now, k) - got) as i64); } }
+                else if temp_ids.contains(&k) { st.lost_temp += miss; } else { st.lost_mat += miss; }
+            }
+            if lost == 0 && alive { st.rec_full += 1; } else if back > 0 { st.rec_part += 1; } else { st.rec_none += 1; }
+            st.rec_ticks += st.ticks - died_tick;
+            st.drops.finish();
+        }
+        if lost == 0 && alive {
+            hook.borrow_mut().recovered += 1;
+            if let Some(mut b) = recoverer.take() {
+                if !borrowed.is_empty() { give_back(&mut b, &hook, &kit_chest, &borrowed, &had); }
+                b.cl.after_tick = None;
+                pr = Some(unmake(b));
+            }
+            parts = pr.unwrap();
+            continue;
+        }
+        let mut pr = match (pr, recoverer) { (Some(p), _) => p, (None, Some(mut b)) => { b.cl.after_tick = None; unmake(b) } _ => unreachable!() };
         // ---- not all back: the site goes back to its initial state, the clock runs on
         { let mut st = hook.borrow_mut(); st.items_lost += lost; st.resets += 1; }
         if pr.sim.pl.health <= 0.0 { revive(&mut pr.sim, &site, &hook); }
@@ -454,6 +537,16 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
     put("final_food", bc.pl.food_level.to_string()); put("final_hp", fmt1(bc.pl.health as f64));
     put("breakable", "0".into());
     put("terrain", String::new());
+    if crate::sw::sw().stage >= 7 {
+        // (surv2) round 2's columns, in Java's order
+        put("hut_nights", st.hut_nights.to_string()); put("torches", st.torches.to_string());
+        put("flees", st.flees.to_string()); put("flee_ticks", st.flee_ticks.to_string());
+        put("rec_full", st.rec_full.to_string()); put("rec_part", st.rec_part.to_string()); put("rec_none", st.rec_none.to_string());
+        put("lost_kit", st.lost_kit.to_string()); put("lost_mat", st.lost_mat.to_string()); put("lost_temp", st.lost_temp.to_string());
+        put("kit_replaced", st.kit_replaced.to_string()); put("rec_ticks", st.rec_ticks.to_string()); put("rec_wait", st.rec_wait.to_string()); put("rec_deaths", st.rec_deaths.to_string());
+        put("drop_despawned", st.drops.despawned.to_string()); put("drop_burned", st.drops.burned.to_string()); put("drop_void", st.drops.voided.to_string());
+        put("drop_mob", st.drops.mob.to_string()); put("drop_notfound", st.drops.not_found.to_string());
+    }
     (out, SurvCols(c), oracle)
 }
 
@@ -595,4 +688,257 @@ pub fn surv_main(args: &[String]) -> i32 {
             cols.0.iter().find(|c| c.0 == "deaths").map(|c| c.1.clone()).unwrap_or_default(), o.wall_ms);
     }
     if bad > 0 { 1 } else { 0 }
+}
+
+// ------------------------------------------------------------------ (surv2, MCB_RECOVER) back for the items after a death
+
+/// SurvivalRun.DESPAWN: ticks a dropped item lies before it despawns (ItemEntity.LIFETIME)
+const DESPAWN: i64 = 6000;
+
+/// (surv2) the mob model's in-hut hit acceptance with the doorway walled: `hit.hutmult_walled` of the mob params
+/// (MCSIM_MOBS_PARAMS or data/mobs.tsv), 0.0 if absent (a walled hut keeps zombies out; to be fitted on Java's
+/// HUTNIGHT mobs-on campaigns).
+fn hut_mult_walled() -> f64 {
+    let path = std::env::var("MCSIM_MOBS_PARAMS").unwrap_or_else(|_| format!("{}/mobs.tsv", crate::paths::data()));
+    std::fs::read_to_string(&path).ok().and_then(|t| t.lines().filter(|l| !l.starts_with('#')).find_map(|l| { let (k, v) = l.split_once('\t')?; if k.trim() == "hit.hutmult_walled" { v.trim().parse().ok() } else { None } })).unwrap_or(0.0)
+}
+
+/// What `recover` needs of the run.
+struct Rk<'a> {
+    target: &'a Target, site: &'a SurvSite, container_blocks: &'a [i64], keep: &'a [u16], tick_limit: i64, verbose: bool, max_deaths: i64,
+    kit_chest: &'a crate::survival::Container, kit_ids: &'a [u16],
+}
+
+fn floor3(sim: &Sim) -> [i32; 3] { [sim.pl.pos[0].floor() as i32, sim.pl.pos[1].floor() as i32, sim.pl.pos[2].floor() as i32] }
+
+/// SurvivalRun.hostileNear(level, spots, r): a hostile mob within r of any spot. The mob model has no positions (its
+/// engaging mobs are round the bot): any present mob counts, whatever the spot and r (`Sim::hostiles_near`). With the
+/// model off, never (Java with MCB_SURV_NOMOBS).
+fn hostile_near(sim: &mut Sim, r: f64) -> bool { sim.hostiles_near(r) > 0 }
+
+fn add_to(m: &mut Vec<(u16, i32)>, k: u16, n: i32) { if let Some(e) = m.iter_mut().find(|e| e.0 == k) { e.1 += n; } else { m.push((k, n)); } }
+fn get_of(m: &[(u16, i32)], k: u16) -> i32 { m.iter().find(|e| e.0 == k).map(|e| e.1).unwrap_or(0) }
+
+/// SurvivalRun.recover (MCB_RECOVER): after a death (the bot alive again at the bed): armour from the spare-kit chest for
+/// the way back, optionally a wait in the hut while hostile mobs are near (MCB_RECOVER_WAIT; at night, for daylight if it
+/// comes before the drops despawn), then the pickup round the death spot(s) - 18 blocks, then 32, then 32 climbing with
+/// temporary blocks - until nothing lies there or the first drops are about to despawn. A death on the way is a death of
+/// its own: its spot is added and the bot goes again (at most 2 more times, and only when no hostile mob is near). With
+/// MCB_RECOVER_JUDGE=kit, kit items still missing are then taken from the spare-kit chest. Returns the parts (after a
+/// death on the way) or the last recovering bot (alive: `giveBack` walks with it), and a run status to stop with.
+/// (The chest transfers are a harness shortcut, as in Java: the bot walks to the chest, the items move without clicks.)
+fn recover(parts: Parts, rk: &Rk, hook: &Rc<RefCell<Stats>>, died_at: [i32; 3], died_tick: i64, had: &[(u16, i32)], borrowed: &mut Vec<(u16, i32)>) -> (Option<Parts>, Option<Bot>, Option<String>) {
+    let sw = crate::sw::sw();
+    let deadline = died_tick + DESPAWN - 200;
+    let mut spots: Vec<[i32; 3]> = vec![died_at];
+    hook.borrow_mut().rec_eaten = 0;
+    let mut parts = parts;
+    let mut attempt = 0;
+    loop {
+        // after a death on the way back: mobs at the bed - no survey walk, no wait among them: give up at once
+        if attempt > 0 && hostile_near(&mut parts.sim, 8.0) { return (Some(parts), None, None); }
+        let ticks = hook.borrow().ticks;
+        let (p3, s0, have0, _) = survey(parts, rk.target, rk.site, rk.container_blocks, rk.keep, ticks, hook);
+        let ticks = hook.borrow().ticks;
+        let mut r2 = builder(p3, rk.target, s0, rk.container_blocks, &have0, rk.keep, ticks, rk.tick_limit);
+        care(&mut r2, rk.site);
+        r2.verbose = rk.verbose;
+        install_hook(&mut r2, hook);
+        let meals0 = r2.cl.meals;
+        let st_ticks = || hook.borrow().ticks;
+        let spots_c = spots.clone();
+        let _ = guarded(&mut r2, |b| {
+            b.care_now();
+            gear_up(b, rk.kit_chest, borrowed);
+            let mut give_up = false;
+            // MCB_RECOVER_WAIT, at night: if the sun is up before the drops despawn (with time to walk there and pick up),
+            // wait for it in the hut (zombies and skeletons burn)
+            if sw.recover_wait && attempt == 0 {
+                let tod = b.c.w.day_ticks.rem_euclid(24000);
+                if (12542..23460).contains(&tod) {
+                    let to_day = 24000 + 300 - tod;
+                    if st_ticks() + to_day < deadline - 1500 {
+                        let t0 = st_ticks();
+                        while st_ticks() - t0 < to_day && !hostile_near(&mut b.c, 6.0) { b.idle(40); }
+                        let w = st_ticks() - t0;
+                        hook.borrow_mut().rec_wait += w;
+                    }
+                }
+            }
+            if sw.recover_wait || attempt > 0 {
+                let t0 = st_ticks();
+                // (the model: "near the spots" and "near the bed" are the same mobs, so this wait never waits)
+                while st_ticks() < deadline - 2500 && hostile_near(&mut b.c, 24.0) && !hostile_near(&mut b.c, 8.0) { b.idle(40); }
+                let w = st_ticks() - t0;
+                hook.borrow_mut().rec_wait += w;
+                give_up = attempt > 0 && (hostile_near(&mut b.c, 24.0) || hostile_near(&mut b.c, 8.0));
+            }
+            let mut round = 0;
+            while round < 3 && st_ticks() < deadline && !give_up {
+                let r = if round == 0 { 18.0 } else { 32.0 };
+                for sp in &spots_c {
+                    if st_ticks() >= deadline { break; }
+                    let budget = 1.max(5000.min(deadline - st_ticks()));
+                    if round == 2 { b.pick_up_around_climbing(sp[0], sp[1], sp[2], r, budget); } else { b.pick_up_around(sp[0], sp[1], sp[2], r, budget); }
+                }
+                let mut left = 0;
+                for sp in &spots_c { left += b.lying_around(sp[0], sp[1], sp[2], 32.0); }
+                if left == 0 { break; }
+                round += 1;
+            }
+        });
+        hook.borrow_mut().rec_eaten += r2.cl.meals - meals0;
+        if r2.c.pl.health > 0.0 {
+            r2.c.pl.equip_armor();
+            if sw.recover_judge_kit { let _ = guarded(&mut r2, |b| replace_kit(b, rk.kit_chest, borrowed, had, rk.kit_ids)); }
+            r2.c.pl.equip_armor();
+            return (None, Some(r2), None);
+        }
+        // died again on the way: a death of its own; go again while the first drops last
+        r2.cl.after_tick = None;
+        let mut pr = unmake(r2);
+        let at = floor3(&pr.sim);
+        {
+            let mut st = hook.borrow_mut();
+            st.deaths += 1; st.rec_deaths += 1;
+            let c = if st.last_dmg.is_empty() { "?".to_string() } else { st.last_dmg.clone() };
+            st.causes.push(c);
+            st.drops.start(&pr.sim, at);
+        }
+        spots.push(at);
+        let mut i = 0;
+        while i < 20 && pr.sim.pl.health <= 0.0 { pr.sim.tick(); hook.borrow_mut().ticks += 1; i += 1; }
+        if hook.borrow().deaths > rk.max_deaths { return (Some(pr), None, Some("too many deaths".into())); }
+        revive(&mut pr.sim, rk.site, hook);
+        read_grid(&pr.sim, &mut pr.grid);
+        pr.sim.changes.clear();
+        // (Java returns the dead builder as the recoverer here; it is used only after a full recovery, which a death on
+        // the way back - everything carried dropped again - rules out)
+        if attempt >= 2 || hook.borrow().ticks >= deadline - 600 { return (Some(pr), None, None); }
+        parts = pr;
+        attempt += 1;
+    }
+}
+
+/// SurvivalRun.atKitChest: walks to the spare-kit chest (without temporary blocks); the chest's first half if within
+/// reach then.
+fn at_kit_chest(b: &mut Bot, kc: &crate::survival::Container) -> Option<crate::geom::P> {
+    if !kc.reachable || !b.walk_to(kc.ax, kc.ay, kc.az, 20000) { return None; }
+    let q = p(kc.pos.0, kc.pos.1, kc.pos.2);
+    let pl = &b.c.pl;
+    let (dx, dy, dz) = (pl.pos[0] - (q.x as f64 + 0.5), pl.pos[1] - (q.y as f64 + 0.5), pl.pos[2] - (q.z as f64 + 0.5));
+    if dx * dx + dy * dy + dz * dz > 4.5 * 4.5 { return None; }
+    if b.c.w.containers.contains_key(&q) { Some(q) } else { None }
+}
+
+/// SurvivalRun.gearUp: armour for the way back - each empty armour slot from the spare-kit chest (recorded as borrowed).
+fn gear_up(b: &mut Bot, kc: &crate::survival::Container, borrowed: &mut Vec<(u16, i32)>) {
+    if !b.c.pl.armor.iter().any(|s| s.count == 0) { return; }
+    let Some(q) = at_kit_chest(b, kc) else { return };
+    let n = b.c.w.containers[&q].len();
+    for i in 0..n {
+        let s = b.c.w.containers[&q][i];
+        if s.count == 0 { continue; }
+        let Some(k) = crate::rules::survival::armor_slot(s.item) else { continue };
+        if b.c.pl.armor[k].count != 0 { continue; }
+        b.c.pl.armor[k] = s;
+        add_to(borrowed, s.item, s.count as i32);
+        b.c.w.containers.get_mut(&q).unwrap()[i] = Stack::default();
+    }
+}
+
+/// SurvivalRun.replaceKit (MCB_RECOVER_JUDGE=kit): kit items still missing after the pickup, from the spare-kit chest.
+fn replace_kit(b: &mut Bot, kc: &crate::survival::Container, borrowed: &mut Vec<(u16, i32)>, had: &[(u16, i32)], kit_ids: &[u16]) {
+    let now = carried_all(&b.c);
+    let mut need: Vec<(u16, i32)> = Vec::new();
+    for &(k, n) in had { if kit_ids.contains(&k) && n > get_of(&now, k) { need.push((k, n - get_of(&now, k))); } }
+    if need.is_empty() { return; }
+    let Some(q) = at_kit_chest(b, kc) else { return };
+    let len = b.c.w.containers[&q].len();
+    for i in 0..len {
+        let s = b.c.w.containers[&q][i];
+        if s.count == 0 { continue; }
+        let k = s.item;
+        let n = get_of(&need, k).min(s.count as i32);
+        if n <= 0 { continue; }
+        let left = b.c.pl.inventory_add(k, n as u8) as i32;
+        let moved = n - left;
+        b.c.w.containers.get_mut(&q).unwrap()[i].count -= moved as u8;
+        if b.c.w.containers[&q][i].count == 0 { b.c.w.containers.get_mut(&q).unwrap()[i] = Stack::default(); }
+        add_to(&mut need, k, -moved);
+        add_to(borrowed, k, moved);
+    }
+}
+
+/// SurvivalRun.giveBack: after a full recovery, what was borrowed from the spare-kit chest and is now surplus goes back.
+fn give_back(b: &mut Bot, hook: &Rc<RefCell<Stats>>, kc: &crate::survival::Container, borrowed: &[(u16, i32)], had: &[(u16, i32)]) {
+    let now = carried_all(&b.c);
+    let mut back: Vec<(u16, i32)> = Vec::new();
+    for &(k, v) in borrowed { let n = v.min(get_of(&now, k) - get_of(had, k)); if n > 0 { back.push((k, n)); } }
+    if back.is_empty() { return; }
+    b.ticks = hook.borrow().ticks;
+    let mut q = None;
+    let _ = guarded(b, |b| { q = at_kit_chest(b, kc); });
+    let Some(q) = q else { return };
+    let len = b.c.w.containers[&q].len();
+    for i in 0..36 {
+        let s = b.c.pl.inv[i];
+        if s.count == 0 { continue; }
+        let k = s.item;
+        let n = get_of(&back, k).min(s.count as i32);
+        if n <= 0 { continue; }
+        let mut put = n;
+        let max = crate::items::max_stack(k);
+        let chest = b.c.w.containers.get_mut(&q).unwrap();
+        for j in 0..len {
+            if put == 0 { break; }
+            let t = chest[j];
+            if t.count == 0 { chest[j] = Stack { item: k, count: put as u8 }; put = 0; }
+            else if t.item == k && (t.count as i32) < max { let m = put.min(max - t.count as i32); chest[j].count += m as u8; put -= m; }
+        }
+        let moved = n - put;
+        b.c.pl.inv[i].count -= moved as u8;
+        if b.c.pl.inv[i].count == 0 { b.c.pl.inv[i] = Stack::default(); }
+        add_to(&mut back, k, -moved);
+    }
+}
+
+/// SurvivalRun.DropTracker (recovery metrics, every arm of round 2; observes only): the item entities a death dropped,
+/// and what became of them - burned (never in the sim: items do not burn), despawned, fell out of the world, taken by a
+/// mob (never: the mob model has no positions and picks nothing up), picked up by the bot or merged (not counted), still
+/// lying at the end of the recovery (not found).
+#[derive(Default)]
+pub struct DropTracker {
+    /// (entity id, last snapshot: age, count, x, y, z; None = settled)
+    ents: Vec<(i32, Option<(i32, i32, f64, f64, f64)>)>,
+    pub despawned: i64, pub burned: i64, pub voided: i64, pub mob: i64, pub not_found: i64,
+}
+impl DropTracker {
+    fn snap(e: &crate::items::ItemEnt) -> (i32, i32, f64, f64, f64) { (e.age, e.count as i32, e.pos[0], e.pos[1], e.pos[2]) }
+    fn start(&mut self, sim: &Sim, at: [i32; 3]) {
+        let (x0, y0, z0, x1, y1, z1) = ((at[0] - 6) as f64, (at[1] - 6) as f64, (at[2] - 6) as f64, (at[0] + 7) as f64, (at[1] + 7) as f64, (at[2] + 7) as f64);
+        for e in sim.w.items.iter() {
+            if e.removed || e.age < 0 || e.age >= 100 { continue; }
+            let bb = e.bb();
+            if !(bb.max[0] > x0 && bb.min[0] < x1 && bb.max[1] > y0 && bb.min[1] < y1 && bb.max[2] > z0 && bb.min[2] < z1) { continue; }
+            if !self.ents.iter().any(|t| t.0 == e.id) { self.ents.push((e.id, Some(Self::snap(e)))); }
+        }
+    }
+    fn update(&mut self, sim: &Sim) {
+        for t in self.ents.iter_mut() {
+            let Some(l) = t.1 else { continue };
+            if let Some(e) = sim.w.items.iter().find(|e| e.id == t.0 && !e.removed) { t.1 = Some(Self::snap(e)); continue; }
+            t.1 = None;
+            let n = l.1 as i64;
+            let pl = &sim.pl.pos;
+            if l.0 >= DESPAWN as i32 - 2 { self.despawned += n; }
+            else if l.3 < (sim.w.y0 + 1) as f64 { self.voided += n; }
+            else if (pl[0] - l.2).powi(2) + (pl[1] - l.3).powi(2) + (pl[2] - l.4).powi(2) <= 9.0 { }
+        }
+    }
+    fn finish(&mut self) {
+        // (the ones still lying at the end of the recovery: alive at the last tick's update)
+        for t in self.ents.iter() { if let Some(l) = t.1 { self.not_found += l.1 as i64; } }
+        self.ents.clear();
+    }
 }

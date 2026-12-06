@@ -528,6 +528,15 @@ pub fn give_kit(pl: &mut crate::player::Player) {
     for name in KIT_TOOLS { pl.inv[slot] = Stack { item: item(name), count: 1 }; slot -= 1; }
     pl.inv[slot] = Stack { item: item("golden_carrot"), count: 64 }; slot -= 1;
     pl.inv[slot] = Stack { item: item("cooked_beef"), count: 32 };
+    // (surv2) MCB_SURV_TORCHES=<n>: n torches, stacks of 64 on down (SurvivalRun.TORCH_KIT)
+    let mut n = torch_kit();
+    while n > 0 { slot -= 1; pl.inv[slot] = Stack { item: item("torch"), count: n.min(64) as u8 }; n -= 64; }
+}
+
+/// (surv2) SurvivalRun.TORCH_KIT: MCB_SURV_TORCHES=<n> (0 before round 2)
+pub fn torch_kit() -> i32 {
+    if crate::sw::sw().stage < 7 { return 0; }
+    std::env::var("MCB_SURV_TORCHES").ok().filter(|v| !v.trim().is_empty()).map(|v| v.trim().parse().expect("MCB_SURV_TORCHES")).unwrap_or(0)
 }
 
 /// `mcsim survsite [--terrain DIR] <java-rows.tsv>...`: for every Java survival row whose terrain snapshot is in DIR
