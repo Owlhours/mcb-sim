@@ -88,6 +88,19 @@ python3 fastsim/tools/javacmp.py effect fsA.tsv fsB.tsv <java A> <java B>   # do
 FS_PROF=1 FS_PHCPU=1 fastsim/target/release/fastsim run ...                 # where the CPU goes
 ```
 
+## Survival (round-1 survival env, cheap version)
+`fastsim surv <set.fsb> <index.tsv> [--wseed W] [--surv-cost name=v ...]` runs each build in fastsim's depot world and
+adds cost terms for what the survival env adds, computed from the Java env's terrain snapshots exactly as
+SurvivalRun computes its row columns (floor = median ground + 1; cells to clear in the box; hole depth under the
+floor; tree / water cells; relief). `index.tsv` maps build -> snapshot (`/work/tools/termindex.py`). Model
+(`src/surv.rs`, `Model::fitted`): ticks = 2.99 x depot ticks + 7.66 x cells to clear + 1.86 x hole depth (other
+weights 0), fitted in log space with non-negative weights to Java j0a (43 smallest dev130 builds, mobs off,
+stage-A switches; `/work/tools/fitfs.py`). Leave-one-out: geo 1.09, sd(log) 0.45 per build (x1.5); the scaled depot
+run alone does almost as well (sd 0.44). Verdict: the depot verdict (35/43 vs Java; it predicts no survival failures).
+Not modelled: mobs, hunger/night, water and swimming, the hut walks as routes, the client rules' fall limits, material
+churn from random ticks (the main cause of Java's survival failures). Use it to drop hopeless arms, then mcsim
+(sim-rs/docs/survival.md), then Java.
+
 ## History (11-21)
 
 The numbers below are those of the 11-21 release, against `mcsim` at `d650a66`; they describe the old model.

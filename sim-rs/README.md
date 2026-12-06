@@ -40,6 +40,10 @@ everything was ported from source and checked against stored Java rows. Design, 
 the Java side: `docs/requests.md`. How the port follows the Java bot: `docs/tracking-the-java-bot.md`. These are
 development records, written as the work went, and their paths are the development container's.
 
+**Survival env** (MCB Builder round 1: natural terrain, hunger, night, water, statistical mobs): `mcsim surv`,
+see `docs/survival.md` (how to run and sweep, agreement with Java, what the sim gets wrong) and
+`docs/sync-notes.md` §5. The sim ranks, Java judges.
+
 ## Running
 
 ```bash

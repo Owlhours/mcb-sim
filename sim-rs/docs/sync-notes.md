@@ -71,3 +71,34 @@ calls with side effects inside `&&` chains (`finiteSupply()` latches), `Sw.env` 
   `--stop-at <java ticks>` if the row says how far it got, else exclude (laddercmp counts them as compared rows - check).
 - Capped and client envs: item entities (drops) are not modelled; a run where the bot would look for drops counts
   `unmodelled` (stderr summary). See REPORT.md for what modelling them would take.
+
+## 5. Survival env (MCB Builder round 1, branch `survival`; port in mcb-sim branch `survival`)
+What is where (details and numbers: docs/survival.md, NOTES-{world,bot,fluid,rt,mob}.md at the repo root):
+- Java side: `adapter/headless/src/mcb/headless/{SurvivalRun,SurvivalSite,TerrainCache,ClientRun,ClientPlanner}.java`,
+  `adapter/server/src/mcb/env/{Env,BotClient}.java`, `core/src/mcb/bot/Rules.java` and every `!depot` / `rules.client`
+  path of the planner. Revision `surv` = 7255be7 (`port/java/COMMIT` of that revision; `port.py check` 0 problems).
+- Rust side: `sim/src/survival.rs` (SurvSite::load = set-up, exact), `survrun.rs` (SurvivalRun.run from the join on,
+  the judge, every column), `bot/rules.rs` (Rules), `bot/surv.rs` (STRAYBOX/EAT/SLEEP/TOOLS/LAVAGUARD/SNOWGUARD/
+  CLEARSTOCK/SWIM), `rules/survival.rs` (hunger, damage, tools, beds, clock, weather), `rules/randomtick.rs` (random
+  ticks + light), `rules/fluid.rs` + `player.rs` fluid parts, `mobs.rs` (statistical mobs, `data/mobs.tsv`).
+- Everything survival is gated on `World::survival` / `World::terrain` or a switch: the depot env must stay
+  byte-identical (`mcsim run` on 10 sv43 + 10 dev130 builds, wall/cpu columns aside; `MCSIM_MOBS` unset = no mobs).
+
+Bringing a new survival round over:
+1. Sort the Java diff as in §1, plus two more classes: (f) env / world-rule changes in SurvivalRun, Env, BotClient
+   (port into survival.rs / survrun.rs / rules/), (g) new switches (sw.rs with the round's stage; a new revision name
+   if the planner's defaults change).
+2. Snapshot, port, `port.py check`, depot rows unchanged (§3.1).
+3. Java rows: run the new round's runner on the 43 smallest dev130 builds, mobs off (`MCB_SURV_NOMOBS=1`, bot commit
+   4595799 adds it; re-apply on the new branch if the round did not take it), `MCB_DETRAND=1`, terrain saved
+   (`MCB_SURV_TERRAIN=dir`), **three runs** (Java does not repeat: exact rows are not a target). Then
+   `mcsim survsite <rows>` (set-up columns must be identical: worldgen / hut changes show here first), then
+   `mcsim surv` 8 seeds and `/work/tools/distcmp.py` (majority verdict, pass-rate diff, median ticks, Java's median
+   in the sim range). Round 1's level: 40/43 verdict, sd(log ticks) 0.22, Java vs itself 41/43, 0.19.
+4. Mobs: if the round touches mob behaviour, the bot's reactions (guardHealth, sleep, eat) or the hut, rerun Java
+   mobs-on campaigns (n0/n1-style: builds that see nights, ≥ 4 seeds per arm), `sim-rs/tools/mobrefit.sh`, check arm
+   ranks with `mobcmp.py arms`. A change in the planner alone usually needs no refit (the model conditions on
+   darkness and where the bot is, not on what it builds).
+5. Watch list: fall damage (off in Java: BotPlayer is client-authoritative; if a round sets MCB_HARNESS_FALLS the sim
+   has the port, `pl.harness_falls`), new damage sources, new random-tick blocks near sites (rules/randomtick.rs
+   lists what ticks), item-id orderings (mcsim ids are not registry ids), wall-clock vs game limits.
