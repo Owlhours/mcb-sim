@@ -50,6 +50,15 @@ Cost: mcsim ~1600–1900× game speed per core on a quiet host (~400× per proce
 builds take ~1 min per seed per core. Java survival: ~14× game speed per JVM including ~40 s of world generation
 per build, ~3 GB heap each.
 
+## Round 2 (revision `surv2`, the default)
+MCB Builder `survival2` 8322467: MCB_HUTNIGHT, MCB_FLOODSEAL, MCB_SNOWDIG(=last), MCB_CELLCLEAR, MCB_RECOVER(+_WAIT,
+_JUDGE=kit), MCB_TORCHES (+MCB_SURV_TORCHES), MCB_FLEE, the swim exit change (MCB_SWIMUP), and the runner's recovery
+columns. `--rev surv` gives round 1's rows unchanged. Best set (no sleep):
+`MCB_STRAYBOX MCB_EAT MCB_TOOLS MCB_LAVAGUARD MCB_SNOWGUARD MCB_SWIM MCB_CLEARSTOCK MCB_HUTNIGHT MCB_FLOODSEAL MCB_CELLCLEAR
+MCB_RECOVER MCB_RECOVER_WAIT =1, MCB_SNOWDIG=last`. Mobs-off agreement (r2b, 43 sv43 builds, 8 sim seeds vs 1 Java run):
+majority verdict 40/43, median ticks geo 0.96, sd(log) 0.20 - round 1's level. What is ported and approximated
+(hostilesNear from the mob model, the walled hut's `hit.hutmult_walled`, powder snow): /NOTES-r2.md.
+
 ## How well it agrees (round-1 bot, wseed 1000)
 Java does not repeat itself in this env even with mobs off on restored terrain and `MCB_DETRAND` (j0b vs j0c: exact
 rows 1/43, ticks within 1 % on 7/43, sd(log ticks) 0.19, same verdict 41/43). So the yardstick is distributional:

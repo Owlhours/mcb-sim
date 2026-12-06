@@ -73,6 +73,7 @@ calls with side effects inside `&&` chains (`finiteSupply()` latches), `Sw.env` 
   `unmodelled` (stderr summary). See REPORT.md for what modelling them would take.
 
 ## 5. Survival env (MCB Builder round 1, branch `survival`; port in mcb-sim branch `survival`)
+(Round 2, `survival2` 8322467, is revision `surv2` = stage 7, brought over by this procedure: NOTES-r2.md at the repo root.)
 What is where (details and numbers: docs/survival.md, NOTES-{world,bot,fluid,rt,mob}.md at the repo root):
 - Java side: `adapter/headless/src/mcb/headless/{SurvivalRun,SurvivalSite,TerrainCache,ClientRun,ClientPlanner}.java`,
   `adapter/server/src/mcb/env/{Env,BotClient}.java`, `core/src/mcb/bot/Rules.java` and every `!depot` / `rules.client`
