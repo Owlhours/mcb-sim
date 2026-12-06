@@ -1,6 +1,6 @@
 #!/bin/bash
 # mobrefit.sh [OUT.tsv] [mobfit options...]: refits the mob model in one command from every mobs-on Java trace there is
-# (x-j0b-mobson, c0, c1 and any /work/tr/c*/ campaign; extraction is incremental: traces already in the facts file
+# (x-j0b-mobson, c0, c1, any /work/tr/c*/ and /work/tr/n*/ campaign; extraction is incremental: traces already in the facts file
 # are skipped). Default OUT: sim-rs/data/mobs.tsv (the simulator's compiled-in default path; MCSIM_MOBS_PARAMS
 # points mcsim at another file). Examples:
 #   sim-rs/tools/mobrefit.sh                                   # all data -> sim-rs/data/mobs.tsv
@@ -11,5 +11,5 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/../data/mobs.tsv}; shift || true
 facts=${MOB_FACTS:-/work/wt-mob/chk/mob/all.jsonl}
 mkdir -p "$(dirname "$facts")"
-python3 "$here/mobex.py" "$facts" /work/tr/x-j0b-mobson/*.mcbt /work/tr/c[0-9]*/*.mcbt 2>&1 | tail -1
+python3 "$here/mobex.py" "$facts" /work/tr/x-j0b-mobson/*.mcbt /work/tr/c[0-9]*/*.mcbt /work/tr/n[0-9]*/*.mcbt 2>&1 | tail -1
 python3 "$here/mobfit.py" "$facts" --out "$out" "$@"
