@@ -1001,6 +1001,22 @@ impl Bot {
                     return self.fail("door");
                 }
                 i += 1;
+            } else if m == nav::SWIM {
+                // (survival, SWIM) the cells reached by swimming, in one go
+                let mut j = i;
+                while j < n && mv[j] == nav::SWIM { j += 1; }
+                let s_ok = self.swim(&path, i, j);
+                self.c.release_keys();
+                if !s_ok {
+                    let k = 1.max((n as i32 - 1).min(self.failed_step)) as usize;
+                    if self.g.inside(path[k * 3 - 3], path[k * 3 - 2], path[k * 3 - 1]) && self.g.inside(path[k * 3], path[k * 3 + 1], path[k * 3 + 2]) {
+                        self.nav.blocked_edges.insert(edge(self.g.idx(path[k * 3 - 3], path[k * 3 - 2], path[k * 3 - 1]) as i32, self.g.idx(path[k * 3], path[k * 3 + 1], path[k * 3 + 2]) as i32));
+                    }
+                    self.unreachable.clear();
+                    return self.fail("swim");
+                }
+                self.cl.swim_steps += (j - i) as i64;
+                i = j;
             } else if m == nav::DIG {
                 if !self.dig_down(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3 + 1]) { return self.fail("dig"); }
                 i += 1;
@@ -1594,4 +1610,48 @@ pub fn loss_path() -> String {
 pub fn shutstat() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var_os("MCSIM_SHUTSTAT").is_some())
+}
+
+impl Bot {
+    /// (SWIM) Moves.swim: through route cells from..to-1 that the planner reached by swimming - forward with jump held
+    /// (it keeps the head at the surface and lifts the player out over a bank one block up), no sprint; a water cell
+    /// counts as reached when the body is near its middle, a bank cell when standing in it.
+    pub fn swim(&mut self, path: &[i32], from: usize, to: usize) -> bool {
+        let t0 = self.ticks;
+        let r = self.swim0(path, from, to);
+        self.cl.swim_ticks += self.ticks - t0;
+        r
+    }
+    fn swim0(&mut self, path: &[i32], from: usize, to: usize) -> bool {
+        for i in from..to {
+            let (wx, wy, wz) = (path[i * 3], path[i * 3 + 1], path[i * 3 + 2]);
+            self.failed_step = i as i32;
+            let water = self.g.swim_cell(wx, wy, wz);
+            let last_water = water && i == to - 1;
+            let mut budget = 80 + 20 * 0.max((self.cy() - wy).abs());
+            let mut stuck = 0;
+            let (mut lx, mut lz) = (self.c.x(), self.c.z());
+            loop {
+                let (dx, dz) = (wx as f64 + 0.5 - self.c.x(), wz as f64 + 0.5 - self.c.z());
+                let dist = (dx * dx + dz * dz).sqrt();
+                if water && !last_water && self.cx() == wx && self.cz() == wz && dist < 0.45 { break; }
+                if water && last_water && self.cx() == wx && self.cz() == wz && dist < 0.3 { break; }
+                if !water && self.c.on_ground() && self.cx() == wx && self.cz() == wz && (self.c.y() - (wy as f64 + 0.max(self.g.stand16(wx, wy, wz)) as f64 / 16.0)).abs() < 0.05 { break; }
+                budget -= 1;
+                if budget < 0 || self.c.dead() { return false; }
+                self.c.look(super::yaw_to(dx, dz), 0.0);
+                let fwd = dist > if water { 0.15 } else { 0.1 };
+                self.c.keys(fwd, false, false, false, true, false, false);
+                self.tick();
+                let mv = (self.c.x() - lx).abs() + (self.c.z() - lz).abs();
+                if mv < 1e-3 { stuck += 1; if stuck > 40 { return false; } } else { stuck = 0; }
+                lx = self.c.x(); lz = self.c.z();
+            }
+        }
+        // on the bank at the end: let the body come to rest
+        self.c.release_keys();
+        let mut k = 0;
+        while k < 10 && self.c.on_ground() && self.hspeed() > 0.01 { self.tick(); k += 1; }
+        true
+    }
 }

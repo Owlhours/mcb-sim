@@ -401,6 +401,8 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
     out.skip_reasons = seg.skip_reasons;
     out.metrics = seg.metrics;
     out.extra = format!("{}\t{}\t{}\t{}", seg.removed, seg.loose_out, seg.peak, 0);
+    // (diagnostic MCSIM_SURVINV=1: what the bot carries at the end)
+    if std::env::var_os("MCSIM_SURVINV").is_some() { eprintln!("SURVINV lying={} drops_on={} free={} {}", bc.w.items.iter().filter(|e| !e.removed).count(), bc.w.drops_on, (0..36).filter(|&i| bc.pl.inv[i].count == 0).count(), carried(&bc).iter().map(|e| format!("{}:{}", tb.items[e.0 as usize].name, e.1)).collect::<Vec<_>>().join(",")); }
     // (env.tickServer x 5 before the snapshot)
     bc.release_keys();
     for _ in 0..5 { bc.tick(); }

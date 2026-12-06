@@ -209,7 +209,7 @@ fn make(stage: u8) -> Sw {
     };
     // switches that are off by default and not ported: a run that asks for one is refused rather than predicted wrongly
     let not_ported: &[(&str, u8)] = &[("MCB_SNEAKCHECK", 1), ("MCB_CHEAT", 2), ("MCB_EG_HOPE", 2), ("MCB_EG_KEEP", 2), ("MCB_ANYLAST", 3), ("MCB_RECYCLE", 3),
-        ("MCB_COLREUSE", 4), ("MCB_ROPESEAL", 4), ("MCB_FASTUNDO", 4), ("MCB_RIDE", 4), ("MCB_SLIDE", 4), ("MCB_DROPCOST", 4), ("MCB_TBRIDGE", 4), ("MCB_REACHDOWN", 4), ("MCB_ONMOVE", 4), ("MCB_SWIM", 6)];
+        ("MCB_COLREUSE", 4), ("MCB_ROPESEAL", 4), ("MCB_FASTUNDO", 4), ("MCB_RIDE", 4), ("MCB_SLIDE", 4), ("MCB_DROPCOST", 4), ("MCB_TBRIDGE", 4), ("MCB_REACHDOWN", 4), ("MCB_ONMOVE", 4)];
     for &(n, st) in not_ported {
         if stage >= st && env_at(n, stage).is_some() { eprintln!("{n} is not ported to the simulator (see port/map.tsv)"); std::process::exit(2); }
     }

@@ -549,7 +549,7 @@ impl Bot {
     pub fn nav_search(&mut self, sx: i32, sy: i32, sz: i32, gx: i32, gy: i32, gz: i32, max_expand: i32, scaffold_rule: bool) -> bool {
         let t0 = std::time::Instant::now();
         // dry pockets (MCSIM_DRYMEMO, dry.rs): the plain rule set only - there the search reads the picture and nothing else
-        let dry = self.nav.only_found && !self.nav.dry_off && super::dry::on() && self.g.pk_ok && !scaffold_rule && !self.nav.mine && (self.towers_off || !self.have_tower || self.no_scaffold_nav)
+        let dry = self.nav.only_found && !self.nav.dry_off && !crate::sw::sw().swim && super::dry::on() && self.g.pk_ok && !scaffold_rule && !self.nav.mine && (self.towers_off || !self.have_tower || self.no_scaffold_nav)
             && self.nav.touch_limit == 0 && lossy() <= 1 && self.g.inside(sx, sy, sz) && self.g.inside(gx, gy, gz);
         let mut said: Option<i32> = None;
         if dry {
@@ -951,6 +951,7 @@ impl Bot {
         let oy = self.g.oy;
         // (Rules.maxFall16: NO_FALL_LIMIT in the depot, where every test against it below holds)
         let mf = self.nav.max_fall16;
+        let swim = crate::sw::sw().swim;
         let mine = self.nav.mine;
         let l = self.g.pys;
         let pd: [isize; 4] = [self.g.pxs as isize, -(self.g.pxs as isize), self.g.pzs as isize, -(self.g.pzs as isize)];
@@ -1052,6 +1053,8 @@ impl Bot {
             let mut h = if virtual_stand { 0 } else if dug { if rv.a1 { 0.max(tb.col_top[self.g.get(x, y - 1, z) as usize] as i32 - 16) } else { 0 } } else { self.st::<F>(p, x, y, z) };
             if i == start && h < 0 && self.nav.start_h >= 0 { h = self.nav.start_h; }
             let ii = i as i32;
+            // (survival) SWIM: from a cell at the water's surface, the swim moves
+            if h < 0 && swim && !virtual_stand && self.g.swim_cell(x, y, z) { self.swim_moves::<F>(fc, ii, x, y, z, c); continue; }
             if h < 0 && self.hg::<F>(p, x, y, z) { if F { self.ladder_moves_f(fc, ii, p, x, y, z, c); } else { self.ladder_moves(ii, x, y, z, c); } continue; }
             if h < 0 {
                 // in the air: fall
@@ -1128,6 +1131,15 @@ impl Bot {
                         // (relaxed inside)
                     } else if n0 & N_PASS != 0 && n1 & N_PASS != 0 && self.hc::<F>(nx, y, nz, h) {
                         let mut step_down = false;
+                        // (SWIM) into the water beside or below: the first cell down the column that is not air
+                        if swim && !virtual_stand {
+                            let mut ty = y;
+                            while ty >= y0 && y - ty <= 40 {
+                                if self.g.swim_cell(nx, ty, nz) { let q = self.g.pidx(nx, ty, nz); self.rx::<F>(fc, ii, q, nx, ty, nz, c + C_WALK + C_SWIM + (y - ty) / 2 + leave, SWIM); break; }
+                                if !self.g.is_air(nx, ty, nz) { break; }
+                                ty -= 1;
+                            }
+                        }
                         let mut ty = y - 1;
                         let mut pt = np - l;
                         while ty >= y0 {
@@ -1325,6 +1337,18 @@ impl Bot {
         let mut d = 0;
         while self.g.inside(x, y - 1 - d, z) && self.g.passable(x, y - 1 - d, z) && !self.g.is_tower(x, y - 1 - d, z) { d += 1; if d * 16 > self.nav.max_fall16 { return true; } }
         false
+    }
+
+    /// (SWIM) Nav.swimMoves: from a swim cell, on through the water at the surface, or out onto a bank level with it or one up.
+    fn swim_moves<const F: bool>(&mut self, fc: (u16, bool, bool), i: i32, x: i32, y: i32, z: i32, c: i32) {
+        for d in 0..4usize {
+            let (nx, nz) = (x + NDX[d], z + NDZ[d]);
+            if !self.g.inside(nx, y, nz) { continue; }
+            if self.g.swim_cell(nx, y, nz) { let q = self.g.pidx(nx, y, nz); self.rx::<F>(fc, i, q, nx, y, nz, c + C_SWIM, SWIM); continue; }
+            let s = self.g.stand16(nx, y, nz);
+            if (0..=9).contains(&s) { let q = self.g.pidx(nx, y, nz); self.rx::<F>(fc, i, q, nx, y, nz, c + C_SWIM, SWIM); continue; }
+            if self.g.passable(x, y + 2, z) && self.g.stand16(nx, y + 1, nz) == 0 { let q = self.g.pidx(nx, y + 1, nz); self.rx::<F>(fc, i, q, nx, y + 1, nz, c + C_SWIM + C_JUMP, SWIM); }
+        }
     }
 
     fn ladder_moves(&mut self, i: i32, x: i32, y: i32, z: i32, c: i32) {

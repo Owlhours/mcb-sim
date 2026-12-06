@@ -370,6 +370,8 @@ impl Bot {
 
     /// Lets the body come to rest.
     pub fn settle(&mut self) { let _ag = super::nav::act("settling");
+        // (SWIM) in water: come up to the surface (jump held) instead of sinking to the bottom
+        if crate::sw::sw().swim && self.in_water_cell() { self.surface(); return; }
         if self.hold_sneak { self.c.keys(false, false, false, false, false, true, false); } else { self.c.release_keys(); }
         let mut i = 0;
         while i < 40 && !(self.c.on_ground() && self.hspeed() < 0.003) { self.tick(); i += 1; }
@@ -683,4 +685,28 @@ pub fn forced_break_hit(x: i32, y: i32, z: i32, ax: f64, ay: f64, az: f64) -> cr
     let mut f = 0;
     for k in 1..6 { if d[k] < d[f] { f = k; } }
     crate::physics::Hit { pos: crate::geom::p(x, y, z), face: f as u8, loc: [ax, ay, az], inside: false }
+}
+
+impl Bot {
+    /// (SWIM) Body.inWaterCell: feet or eyes in a water cell and not standing.
+    pub fn in_water_cell(&self) -> bool {
+        if self.c.on_ground() { return false; }
+        let (x, z) = (self.cx(), self.cz());
+        crate::bot::surv::water(self.g.get(x, self.cy(), z)) || crate::bot::surv::water(self.g.get(x, self.c.eye()[1].floor() as i32, z))
+    }
+    /// (SWIM) Body.surface: hold jump until the body floats in a surface cell (Grid.swimCell) or stands; at most 80 ticks.
+    pub fn surface(&mut self) {
+        let t0 = self.ticks;
+        let mut i = 0;
+        while i < 80 && !self.c.dead() {
+            if self.c.on_ground() && self.hspeed() < 0.003 { break; }
+            let vy = self.c.pl.vel[1];
+            if self.g.swim_cell(self.cx(), self.cy(), self.cz()) && vy > -0.05 && vy < 0.08 && i > 3 { break; }
+            self.c.keys(false, false, false, false, true, false, false);
+            self.tick();
+            i += 1;
+        }
+        self.c.release_keys();
+        self.cl.surface_ticks += self.ticks - t0;
+    }
 }

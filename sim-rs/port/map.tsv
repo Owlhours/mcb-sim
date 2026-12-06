@@ -289,10 +289,10 @@ Gap.stats0()	-	diagnostics only (counters)
 @class	Rules	sim/src/bot/rules.rs
 @ignore	mcb/bot/Trace.java	(MCB_REPLAY trace hooks: diagnostics, they change nothing in the planner; the hooks in the planner are not ported)
 Body.holdTool(int)	sim/src/bot/client.rs::hold_tool	(survival) MCB_TOOLS
-Body.inWaterCell()	-	MCB_SWIM: not ported yet (refused in sw.rs)
-Body.surface()	-	MCB_SWIM: not ported yet (refused in sw.rs)
-Moves.swim(int[],int,int)	-	MCB_SWIM: not ported yet (refused in sw.rs)
-Nav.swimMoves(int,int,int,int,int)	-	MCB_SWIM: not ported yet (refused in sw.rs)
+Body.inWaterCell()	sim/src/bot/body.rs::in_water_cell	(survival) MCB_SWIM
+Body.surface()	sim/src/bot/body.rs::surface	(survival) MCB_SWIM
+Moves.swim(int[],int,int)	sim/src/bot/moves.rs::swim	(survival) MCB_SWIM
+Nav.swimMoves(int,int,int,int,int)	sim/src/bot/nav.rs::swim_moves	(survival) MCB_SWIM
 BuildState.careHook()	sim/src/bot/builder.rs::care_hook	empty in BuildState, Builder overrides it
 Grid.Grid(int,int,int,int,int,int,char[],int,int,int,int,int,int,int,boolean)	sim/src/bot/grid.rs::with_bounds	(survival env) a grid from y0
 Grid.Grid(int,int,int,int,int,int,char[],int,int,int,int,int,int,boolean)	sim/src/bot/grid.rs::with_bounds	(the client mod) y0 = oy - 1
