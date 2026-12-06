@@ -93,6 +93,13 @@ pub struct World {
     /// the Java run's ServerLevel.getGameTime: advances only in complete server ticks (the Java `Env` skips idle
     /// ones; `game_time` advances every tick). Read by the vibration selector.
     pub level_time: i64,
+    /// (survival) the survival env is on: hard difficulty, hunger, clock, weather, random ticks, fall damage
+    pub survival: bool,
+    /// (survival) the overworld clock's total ticks (day time = day_ticks % 24000); advances every server tick
+    pub day_ticks: i64,
+    /// (survival) weather (ServerLevel weather data)
+    pub raining: bool, pub thundering: bool,
+    pub rain_time: i32, pub thunder_time: i32, pub clear_weather_time: i32,
 }
 
 impl World {
@@ -110,7 +117,7 @@ impl World {
             changed: Vec::new(), changed_set: FastSet::default(),
             falling: Vec::new(), entities: Vec::new(), containers: FastMap::default(),
             rng: 0x5DEECE66D, opened_menu: None,
-            n_set: 0, n_shape: 0, n_neighbor: 0, n_ticks: 0, unmodelled: 0, items: Vec::new(), drops_on: false, drop_rng: crate::items::LegacyRandom::new(1), next_entity_id: 1000, vib_listeners: 0, player_died: false, rand_draws: 0, level_time: 0,
+            n_set: 0, n_shape: 0, n_neighbor: 0, n_ticks: 0, unmodelled: 0, items: Vec::new(), drops_on: false, drop_rng: crate::items::LegacyRandom::new(1), next_entity_id: 1000, vib_listeners: 0, player_died: false, rand_draws: 0, level_time: 0, survival: false, day_ticks: 0, raining: false, thundering: false, rain_time: 0, thunder_time: 0, clear_weather_time: 0,
         };
         // the ground layer inside the box
         if ground_top >= y0 && ground_top < y0 + ny {

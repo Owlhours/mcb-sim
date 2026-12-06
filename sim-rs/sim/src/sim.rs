@@ -723,5 +723,20 @@ impl Sim {
     }
 
     // ------------------------------------------------------------------ administrator actions
+    // ------------------------------------------------------------------ (survival) Client methods (core/src/mcb/game/Client.java)
+    /// food level 0..20
+    pub fn food(&self) -> i32 { self.pl.food_level }
+    pub fn health(&self) -> f32 { self.pl.health }
+    pub fn dead(&self) -> bool { self.pl.health <= 0.0 || self.pl.died }
+    /// the overworld's time of day, 0..23999 (6000 where time does not pass)
+    pub fn day_time(&self) -> i64 { if self.w.survival { self.w.day_ticks.rem_euclid(24000) } else { 6000 } }
+    pub fn thunder(&self) -> bool { self.w.survival && self.w.thundering }
+    /// the player is asleep in a bed
+    pub fn sleeping(&self) -> bool { self.pl.sleeping }
+    /// the player is using an item (eating)
+    pub fn using_item(&self) -> bool { self.pl.use_item_ticks > 0 }
+    /// a use click that hits no block uses the held item (eating); off by default
+    pub fn allow_item_use(&mut self, on: bool) { self.pl.allow_item_use = on; }
+
     pub fn admin_teleport(&mut self, x: f64, y: f64, z: f64) { self.pl.teleport(x, y, z); }
 }

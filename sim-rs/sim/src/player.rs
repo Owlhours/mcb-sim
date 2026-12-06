@@ -89,6 +89,12 @@ pub struct Player {
     move_dist: f32,
     fly_dist: f32,
     next_step: f32,
+    /// (survival) asleep in a bed (Player.isSleeping) and the sleep counter (Player.sleepCounter)
+    pub sleeping: bool, pub sleep_counter: i32,
+    /// (survival) LivingEntity.useItemRemaining > 0 while eating; BotClient.allowItemUse
+    pub use_item_ticks: i32, pub allow_item_use: bool,
+    /// (survival) Entity.fallDistance, air supply (300 = full)
+    pub fall_distance: f64, pub air: i32,
 }
 
 fn scaffolding_item() -> u16 {
@@ -110,7 +116,7 @@ impl Player {
             xxa: 0.0, zza: 0.0, no_jump_delay: 0, stuck_speed_multiplier: [0.0; 3], main_supporting: None, on_ground_no_blocks: false,
             block_pos: p(floor(x), floor(y), floor(z)), in_block_state: None, was_in_powder_snow: false, is_in_powder_snow: false,
             pending_keys: Input::default(), key_presses: Input::default(), move_vector: [0.0; 2], last_sent_input: Input::default(), crouching: false,
-            sprint_trigger_time: 0, inv: [Stack::default(); 36], health: 20.0, food_level: 20, saturation: 5.0, exhaustion: 0.0, food_timer: 0, invulnerable_time: 0, last_hurt: 0.0, tick_count: 0, death_time: 0, died: false, ticks_frozen: 0, frost_slow: 0.0, removed: false, selected: 0, movements: Vec::new(), tick_start_pos: pos, piston_deltas: [0.0; 3], piston_deltas_time: -1,
+            sprint_trigger_time: 0, inv: [Stack::default(); 36], health: 20.0, food_level: 20, saturation: 5.0, exhaustion: 0.0, food_timer: 0, invulnerable_time: 0, last_hurt: 0.0, tick_count: 0, death_time: 0, died: false, ticks_frozen: 0, frost_slow: 0.0, removed: false, selected: 0, movements: Vec::new(), tick_start_pos: pos, piston_deltas: [0.0; 3], piston_deltas_time: -1, sleeping: false, sleep_counter: 0, use_item_ticks: 0, allow_item_use: false, fall_distance: 0.0, air: 300,
             move_dist: 0.0, fly_dist: 0.0, next_step: 1.0,
         }
     }

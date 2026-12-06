@@ -18,6 +18,7 @@ pub mod rules;
 pub mod schem;
 pub mod shapes;
 pub mod sw;
+pub mod survival;
 pub mod sim;
 pub mod tables;
 pub mod world;
