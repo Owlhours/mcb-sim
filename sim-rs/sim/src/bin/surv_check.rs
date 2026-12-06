@@ -1,6 +1,7 @@
 //! (survival, world half) Scenario checks of the survival world rules on a real site: `surv_check <java-rows.tsv>`
 //! takes the first row whose terrain snapshot exists, loads the site and plays: idle ticks at the hut, mining speed with
-//! the kit pickaxe, eating, sleeping through the night, random-tick cost. Prints PASS/FAIL lines.
+//! the kit pickaxe, eating, sleeping through the night, random-tick cost, falls, starving; (surv2) powder snow (sinking,
+//! freezing, breaking) and the walled hut with the mob model. Prints PASS/FAIL lines.
 use mcsim::*;
 
 fn main() {
@@ -89,6 +90,56 @@ fn main() {
     let hp0 = sim.health();
     for _ in 0..800 { sim.tick(); }
     check(sim.health() < hp0 && sim.pl.last_damage == "starve", format!("starving: health {hp0} -> {} ({})", sim.health(), sim.pl.last_damage));
+    // (surv2) powder snow: the player sinks in (no collision without leather boots, fallDistance 0 as in the Java env),
+    // is slowed, freezes to 140 ticks frozen, then takes freeze damage 1 every 40 ticks; the kit shovel breaks it at once
+    {
+        let powder = tables::t().default_of("powder_snow");
+        let (px, pz) = (hut.stand_x, hut.stand_z);
+        let top = hut.floor_y + 4;   // (on the roof: two cells of powder snow over the roof's top)
+        let mut fy = top;
+        while sim.w.get(geom::p(px, fy, pz)) != 0 { fy += 1; }
+        for dy in 0..3 { sim.w.set_block(geom::p(px, fy + dy, pz), powder, world::F_CLIENTS); }
+        sim.pl.food_level = 20; sim.pl.saturation = 0.0; sim.pl.health = 20.0;
+        sim.admin_teleport(px as f64 + 0.5, (fy + 2) as f64 + 0.5, pz as f64 + 0.5);
+        let mut frozen_at = 0;
+        let hp0 = sim.health();
+        for i in 0..400 { sim.tick(); if frozen_at == 0 && sim.pl.ticks_frozen >= 140 { frozen_at = i + 1; } }
+        check(sim.y() < (fy + 1) as f64 && sim.y() >= fy as f64 - 1e-9, format!("sank into powder snow: feet at {:.3} (the powder snow from {fy})", sim.y()));
+        check(frozen_at >= 140 && frozen_at <= 160 && sim.pl.ticks_frozen == 140, format!("fully frozen after {frozen_at} ticks (ticks_frozen {})", sim.pl.ticks_frozen));
+        check(sim.health() < hp0 && sim.pl.last_damage == "freeze", format!("freezing: health {hp0} -> {} ({})", sim.health(), sim.pl.last_damage));
+        let shovel = survival::item("netherite_shovel");
+        sim.pl.inv[2] = world::Stack { item: shovel, count: 1 };
+        sim.select_slot(2);
+        sim.tick(); sim.tick();
+        // (26.2: powder snow is in no mineable tag - the shovel is no faster than a hand: 1 / 0.25 / 30, 8 ticks; Nav.C_SNOW's
+        // comment "instant with the kit's shovel" is the Java author's assumption, the game decides on both sides)
+        check((sim.destroy_progress_of(powder) - 1.0 / 0.25 / 30.0).abs() < 1e-6, format!("powder snow with the kit shovel: progress {} a tick (hand speed, 8 ticks)", sim.destroy_progress_of(powder)));
+        for dy in 0..3 { sim.w.set_block(geom::p(px, fy + dy, pz), 0, world::F_CLIENTS); }
+        sim.pl.health = 20.0;
+    }
+    // (surv2) the walled hut (MCB_HUTNIGHT): while both doorway cells are shut the mob model's in-hut hit acceptance is
+    // hit.hutmult_walled (0 by default); a night in the walled hut with mobs takes no mob damage
+    {
+        let cells = [geom::p(hut.wx(2, 0), hut.floor_y, hut.wz(2, 0)), geom::p(hut.wx(2, 0), hut.floor_y + 1, hut.wz(2, 0))];
+        sim.w.mobs = Some(Box::new(mobs::Mobs::new(0, wseed, (hut.min_x, hut.floor_y - 1, hut.min_z, hut.max_x, hut.floor_y + 3, hut.max_z), "plains")));
+        sim.w.hut_wall = Some((cells, 0.0, None));
+        let normal = *sim.w.mobs.as_mut().unwrap().hooks().1;
+        sim.admin_teleport(hut.wx(2, 1) as f64 + 0.5, hut.floor_y as f64, hut.wz(2, 1) as f64 + 0.5);
+        sim.pl.food_level = 20; sim.pl.health = 20.0;
+        let moss = tables::t().default_of("moss_block");
+        for &q in &cells { sim.w.set_block(q, moss, world::F_CLIENTS); }
+        sim.w.day_ticks = 13000; sim.w.update_sky_brightness();
+        let mut dmg = 0.0f32;
+        let mut seen = 0usize;
+        for _ in 0..9000 { let h = sim.health(); sim.tick(); seen = seen.max(sim.hostiles_near(16.0) as usize); if sim.health() < h { dmg += h - sim.health(); } }
+        let walled = *sim.w.mobs.as_mut().unwrap().hooks().1;
+        check(walled == 0.0 && dmg == 0.0, format!("a night in the walled hut: in-hut hit acceptance {walled} (open: {normal}), mob damage {dmg}, up to {seen} hostiles near"));
+        for &q in &cells { sim.w.set_block(q, 0, world::F_CLIENTS); }
+        sim.tick();
+        let open = *sim.w.mobs.as_mut().unwrap().hooks().1;
+        check(open == normal, format!("doorway open again: acceptance {open}"));
+        sim.w.mobs = None;
+    }
     println!("surv_check: {fails} failed");
     std::process::exit(if fails > 0 { 1 } else { 0 });
 }
