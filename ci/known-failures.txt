@@ -1,0 +1,4 @@
+# Scenario-check failures that are known and accepted for now: '<binary>: <the exact FAIL line>'. scripts/ci.sh checks
+# fails on any FAIL line not listed here and reports a listed one that passes again (then remove it).
+# basic_check sign: pre-existing since the public release (NOTES-world.md, NOTES-fluid.md, NOTES-rt.md: 'basic_check 65/66').
+basic_check: FAIL  sign: a click with a block falls through to the empty hand, which opens the editor

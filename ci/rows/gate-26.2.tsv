@@ -1,0 +1,36 @@
+# Java rows of MCB Builder's generated gate builds (gate/src/mcb/gate/Synth.java), Minecraft 26.2, bot commit:
+# bot dfdcf6c7d78be1fad5cdab65eff3ef457d8c556f
+# Recorded once with the Java bot in the headless game (scripts/ci.sh record, = MCB Builder's gate/gate.sh --record;
+# identical to MCB Builder's gate/expected/26.2.tsv at that commit). Rows only: names and numbers, nothing of the game.
+# Columns: name digest verdict status blocks ticks placed skipped missing wrong leftover sections failed scaffold scaffoldLeft trips
+arch	96c8b8b2378c	PASS	done	30	628	49	0	0	0	0	1	0	19	0	1
+balcony	375483c1648a	PASS	done	66	253	68	0	0	0	0	1	0	2	0	1
+bridge	04380650a349	PASS	done	154	650	164	0	0	0	0	1	0	10	0	1
+closed	6621c6e87fe3	PASS	done	153	664	166	0	0	0	0	1	0	13	0	1
+decor	6ce966378a33	PASS	done	57	217	57	0	0	0	0	1	0	0	0	1
+dome	b683b8352074	PASS	done	229	1740	260	0	0	0	0	1	0	31	0	1
+furniture	fa4c533f5f46	PASS	done	63	263	62	0	0	0	0	1	0	0	0	1
+gable	bf6fc16e7526	PASS	done	208	1505	228	0	0	0	0	1	0	20	0	1
+garden	9059d162931c	PASS	done	160	392	160	0	0	0	0	1	0	0	0	1
+gravity	4a2c40efdd19	PASS	done	77	185	77	0	0	0	0	1	0	0	0	1
+hill	bb2bd2d1b83a	PASS	done	2591	5745	2592	0	0	0	0	4	0	1	0	2
+hut	e811f90c25a6	PASS	done	171	505	174	0	0	0	0	1	0	4	0	1
+irondoor	aa446ff7b050	PASS	done	29	214	27	0	0	0	0	1	0	0	0	3
+keep	e8a08c20c104	PASS	done	1981	6564	2009	0	0	0	0	4	0	29	0	2
+logs	fd45ed1f2df6	PASS	done	49	482	63	0	0	0	0	1	0	14	0	1
+longwall	ae9032fe0cad	PASS	done	66	307	66	0	0	0	0	2	0	0	0	1
+magma	c656547cd6dc	PASS	done	112	332	113	0	0	0	0	1	0	1	0	1
+mushroom	f7a9fed35f8a	PASS	done	90	728	113	0	0	0	0	1	0	23	0	1
+pen	f8951bf37a3b	PASS	done	52	314	53	0	0	0	0	1	0	1	0	1
+pillars	9e8343ca85c2	PASS	done	39	1907	80	3	0	0	0	1	0	38	0	1
+platform	98e930b3df8c	PASS	done	56	339	63	0	0	0	0	1	0	7	0	1
+pyramid	4063c0852723	PASS	done	286	1044	286	0	0	0	0	1	0	0	0	1
+rubble	9d0aca764dca	PASS	done	174	918	182	0	0	0	0	1	0	8	0	1
+slabs	95555db62b44	PASS	done	140	2246	229	0	0	0	0	1	0	62	0	1
+spire	0e36d903ff8c	PASS	done	560	3160	625	0	0	0	0	2	0	65	0	2
+stairs	344ae595232f	PASS	done	168	1008	183	0	0	0	0	1	0	15	0	1
+tower	826587adfd28	PASS	done	235	1069	249	0	0	0	0	1	0	14	0	2
+trapdoors	23155c5a3da3	PASS	done	52	775	77	0	0	0	0	1	0	25	0	1
+village	435511c91823	PASS	done	1172	7919	1286	0	0	0	0	4	0	118	0	2
+webs	e133f35a14b8	PASS	done	94	344	94	0	0	0	0	1	0	0	0	2
+wet	755d1c191fa8	PASS	done	28	107	28	0	0	0	0	1	0	0	0	1

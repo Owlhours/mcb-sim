@@ -1,0 +1,53 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  public-tree:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: No game files or binaries in the repository (whole history)
+        run: tools/check-public-tree.sh --history
+  sims:
+    # mcsim and fastsim: build, unit tests, the rule scenario checks, and both simulators on MCB Builder's generated
+    # gate builds against the Java rows recorded in ci/rows/gate-26.2.tsv (scripts/ci.sh runs each step; same by hand)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable && cargo --version
+      - name: Cache cargo builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            sim-rs/sim/target
+            fastsim/target
+            fastsim/mcsim-ref/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'sim-rs/sim/src/**', 'fastsim/src/**', 'fastsim/mcsim-ref/src/**') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Cache the downloaded server jar and MCB Builder source (never committed)
+        uses: actions/cache@v4
+        with:
+          path: harness/.deps
+          key: deps-26.2-${{ hashFiles('harness/build.sh', 'ci/rows/gate-26.2.tsv') }}
+      - name: Build mcsim, fastsim and fastsim's copy of mcsim
+        run: scripts/ci.sh build
+      - name: Java side (harness, state tables, the gate builds exported as .mcb)
+        run: scripts/ci.sh java
+      - name: Unit tests (cargo test; some read the state tables)
+        run: scripts/ci.sh unit
+      - name: Rule scenario checks (selfcheck, place, basic, redstone, fluid, ref)
+        run: scripts/ci.sh checks
+      - name: mcsim = the Java bot on every gate build (recorded rows)
+        run: scripts/ci.sh mcsim
+      - name: fastsim runs every gate build, verdicts agree with Java
+        run: scripts/ci.sh fastsim

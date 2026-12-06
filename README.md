@@ -48,6 +48,18 @@ harness and `mcsim` gave the same tick count, the same verdict and the same miss
 
 Without Docker, the harness needs only a JDK 25 and `curl`: `harness/run.sh build <file>`.
 
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push: the public-tree check over the whole history
+(`tools/check-public-tree.sh --history`), then `scripts/ci.sh` step by step: build `mcsim`, `fastsim` and its copy of
+`mcsim`; the Java side (the harness from the MCB Builder commit named in `ci/rows/gate-26.2.tsv`, the state tables,
+MCB Builder's 31 generated gate builds exported as `.mcb`); `cargo test`; the rule scenario checks (known failures in
+`ci/known-failures.txt`); `mcsim` on every gate build, each row equal to the recorded Java row; `fastsim` on every gate
+build, verdicts agreeing with Java. Nothing private goes in: the gate builds are generated, the Java rows are
+committed as a small TSV, and the server jar is downloaded at run time (SHA-1 pinned) and cached outside git.
+`scripts/ci.sh all` runs the same by hand (about 2 minutes cold). When the bot moves on, edit the `# bot` line of the
+rows file and run `scripts/ci.sh java && scripts/ci.sh record`.
+
 ## What you're walking into
 
 Read [docs/BUILDING-ON-IT.md](docs/BUILDING-ON-IT.md) before you reuse any of this. In short:
@@ -81,7 +93,8 @@ Read [docs/BUILDING-ON-IT.md](docs/BUILDING-ON-IT.md) before you reuse any of th
 | `harness/` | the headless runners (`src/mcb/run`), `build.sh` (compiles the bot from an MCB Builder checkout, see `mcb-builder.sh`), `run.sh`, `Dockerfile` |
 | `sim-rs/` | the Rust simulator `mcsim` (`sim/`), its block tables (`data/`), the Java source it is a port of (`port/java/`) with the member-to-function map, design records (`docs/`) and analysis tools (`tools/`) |
 | `fastsim/` | the fast simulator (`src/`) and the copy of `mcsim` it links for its exact levels (`mcsim-ref/`) |
-| `scripts/` | the evaluation tooling: sharded runs, seed sweeps, paired comparisons and the statistics behind every decision ([scripts/README.md](scripts/README.md)) |
+| `ci/` | what CI compares against: the Java rows of the gate builds (`rows/`), accepted scenario-check failures |
+| `scripts/` | the evaluation tooling (and `ci.sh`, the CI's steps): sharded runs, seed sweeps, paired comparisons and the statistics behind every decision ([scripts/README.md](scripts/README.md)) |
 | `docs/` | [METHOD.md](docs/METHOD.md) (how the simulators work and how they were validated, the evaluation method, the judge and world rules), [HISTORY.md](docs/HISTORY.md) (timeline, git history, glossary), [BUILDING-ON-IT.md](docs/BUILDING-ON-IT.md); and [prompts.md](prompts.md) at the top level: what the owner asked for, in their own words (shared with mcb-builder) |
 | `work/` | not in git: downloaded and generated data, your corpus, scratch worlds (`MCB_WORK`) |
 
