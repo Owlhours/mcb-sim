@@ -77,6 +77,13 @@ Also: ServerPlayer.checkMovementStatistics runs only from movement packets, whic
 swimming cost no exhaustion in Java. Exhaustion sources: jumps (0.05 / 0.2 sprint-jump), breaking with the right tool
 (0.005), damage types' exhaustion, natural regen (6 per heart / saturation spent).
 
+### Checked against Java
+- Darkness: with the clock ticking before the level's sky update, dark = day time 12523..23477 (clear weather). Java rows
+  agree exactly: 6b5b6c99 (29536 ticks, no sleep) night_ticks 10955 = 23477 - 12523 + 1; 581529a3 (15666 ticks)
+  night_ticks 4147 = (1003 + 15666) - 12523 + 1 (start 1000 + the 3 warm-up ticks).
+- Clock: the traces' `world` stream has daytime 1004 at run tick 1 (1000 + 3 warm-up + 1): one clock tick per server tick.
+- Weather start: SplittableRandom(31000).nextInt(12000, 180000) = 67693 (jshell) = the sim's (unit test).
+
 ### Exactness / approximations
 - Exact by construction: FoodData (hard), regen, starvation, eating ticks and values, damage reduction (netherite 3/8/6/3,
   toughness 3, protection IV x4, feather falling IV on boots, clamp 20 -> x0.2 at most), mining speed, the sky
