@@ -404,6 +404,8 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
     out.extra = format!("{}\t{}\t{}\t{}", seg.removed, seg.loose_out, seg.peak, 0);
     // (diagnostic MCSIM_SURVINV=1: what the bot carries at the end)
     if std::env::var_os("MCSIM_SURVINV").is_some() { eprintln!("SURVINV lying={} drops_on={} free={} {}", bc.w.items.iter().filter(|e| !e.removed).count(), bc.w.drops_on, (0..36).filter(|&i| bc.pl.inv[i].count == 0).count(), carried(&bc).iter().map(|e| format!("{}:{}", tb.items[e.0 as usize].name, e.1)).collect::<Vec<_>>().join(",")); }
+    // (diagnostic MCSIM_RTSTAT=1: what the random ticks changed)
+    if std::env::var_os("MCSIM_RTSTAT").is_some() { if let Some(rt) = bc.w.rt.as_ref() { eprintln!("RTSTAT {}", crate::rules::randomtick::STAT_NAMES.iter().zip(rt.stats.iter()).filter(|(_, &v)| v > 0).map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")); } }
     // (env.tickServer x 5 before the snapshot)
     bc.release_keys();
     for _ in 0..5 { bc.tick(); }
@@ -564,7 +566,10 @@ pub fn surv_main(args: &[String]) -> i32 {
             if c.len() == 1 { path = Some(c[0].clone()); } else { eprintln!("{h}: {} terrain snapshots of its size for world seed {wseed} in {dir} (give --index or --java)", c.len()); bad += 1; continue; }
         }
         let path = path.unwrap();
-        let site = match SurvSite::load(&path, &target, wseed) { Ok(s) => s, Err(e) => { eprintln!("{h}: {e}"); bad += 1; continue; } };
+        let mut site = match SurvSite::load(&path, &target, wseed) { Ok(s) => s, Err(e) => { eprintln!("{h}: {e}"); bad += 1; continue; } };
+        // (the random ticks' farmland reads the biome's precipitation)
+        crate::rules::randomtick::start(&mut site.world, &biome);
+        crate::rules::randomtick::set_stat_box(&mut site.world, p(site.gx0, site.gy0, site.gz0), p(site.gx0 + site.nx - 1, site.gy0 + site.ny - 1, site.gz0 + site.nz - 1));
         let (o, mut cols, orc) = run(site, &target, ticks, verbose, oracle);
         oracle = orc;
         for (k, v) in cols.0.iter_mut() {

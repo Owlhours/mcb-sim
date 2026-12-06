@@ -113,6 +113,8 @@ pub struct World {
     pub rand_value: i32, pub level_rng: crate::items::LegacyRandom,
     /// (survival) set by BedBlock.useWithoutItem: the bed head the clicking player tries to sleep in (Sim takes it)
     pub bed_click: Option<P>,
+    /// (survival) random-tick and light bookkeeping (rules/randomtick.rs); None in every other world
+    pub rt: Option<Box<crate::rules::randomtick::Rt>>,
 }
 
 impl World {
@@ -132,7 +134,7 @@ impl World {
             rng: 0x5DEECE66D, opened_menu: None,
             n_set: 0, n_shape: 0, n_neighbor: 0, n_ticks: 0, unmodelled: 0, items: Vec::new(), drops_on: false, drop_rng: crate::items::LegacyRandom::new(1), next_entity_id: 1000, vib_listeners: 0, player_died: false, rand_draws: 0, level_time: 0, survival: false, day_ticks: 0, raining: false, thundering: false, rain_time: 0, thunder_time: 0, clear_weather_time: 0,
             terrain: false, stone: tb.default_of("stone"),
-            rain_level: 0.0, thunder_level: 0.0, sky_darken: 0, rand_value: 0, level_rng: crate::items::LegacyRandom::new(0), bed_click: None,
+            rain_level: 0.0, thunder_level: 0.0, sky_darken: 0, rand_value: 0, level_rng: crate::items::LegacyRandom::new(0), bed_click: None, rt: None,
         };
         // the ground layer inside the box
         if ground_top >= y0 && ground_top < y0 + ny {
@@ -185,7 +187,14 @@ impl World {
         self.cells[self.idx(c)]
     }
     /// Writes a cell without any of the game's side effects (site setup).
-    pub fn put_raw(&mut self, q: P, s: S) { if self.inside(q) { let i = self.idx(q); self.cells[i] = s; } }
+    pub fn put_raw(&mut self, q: P, s: S) {
+        if self.inside(q) {
+            let i = self.idx(q);
+            let old = self.cells[i];
+            self.cells[i] = s;
+            if self.rt.is_some() { rules::randomtick::cell_changed(self, q, old, s); }
+        }
+    }
 
     pub fn rand_u32(&mut self) -> u32 {
         self.rand_draws += 1;
@@ -236,6 +245,7 @@ impl World {
         if old == s { return false; }
         self.n_set += 1;
         self.cells[i] = s;
+        if self.rt.is_some() { rules::randomtick::cell_changed(self, q, old, s); }
         let tb = t();
         let block_changed = tb.block[old as usize] != tb.block[s as usize];
         let moved = flags & F_MOVED_BY_PISTON != 0;

@@ -15,6 +15,7 @@ use crate::world::World;
 pub mod basic;
 pub mod fluid;
 pub mod place;
+pub mod randomtick;
 pub mod redstone;
 pub mod survival;
 pub mod vibrations;
