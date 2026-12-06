@@ -9,7 +9,9 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/../data/mobs.tsv}; shift || true
-facts=${MOB_FACTS:-/work/wt-mob/chk/mob/all.jsonl}
+# (facts with reach: mobex.py since the reach cells; an older facts file lacks them, so a new default path)
+facts=${MOB_FACTS:-/work/w/mobfacts/reach.jsonl}
+shopt -s nullglob
 mkdir -p "$(dirname "$facts")"
-python3 "$here/mobex.py" "$facts" /work/tr/x-j0b-mobson/*.mcbt /work/tr/c[0-9]*/*.mcbt /work/tr/n[0-9]*/*.mcbt 2>&1 | tail -1
+python3 "$here/mobex.py" "$facts" /work/tr/x-j0b-mobson/*.mcbt /work/tr/c[0-9]*/*.mcbt /work/tr/n[0-9]*/*.mcbt /work/tr/r2n*/*.mcbt 2>&1 | tail -1
 python3 "$here/mobfit.py" "$facts" --out "$out" "$@"
