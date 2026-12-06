@@ -102,7 +102,8 @@ pub fn tick_stats(sim: &Sim, st: &mut Stats) {
         st.water_ticks += 1;
         if !st.lx.is_nan() { st.swim += (p.pos[0] - st.lx).hypot(p.pos[2] - st.lz); }
     }
-    if p.eye_in_water(&sim.w) { st.under_ticks += 1; }
+    // (Entity.isUnderWater: the eyes in water as of the tick before, and in water)
+    if p.is_under_water() { st.under_ticks += 1; }
     st.min_air = st.min_air.min(p.air as i64);
     st.lx = p.pos[0]; st.lz = p.pos[2];
 }
