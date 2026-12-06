@@ -430,6 +430,20 @@ impl SurvSite {
         let top = 8.min(max_y - (oy + sy));
         let gy1 = (oy - 1 + sy + 1 + top.max(0) - 1).max(hut.floor_y + 6);
         hut.build(&mut w);
+        // (fluid agent) MCB_SURV_MOAT (swimming test): a closed ring of still water 2 wide and 2 deep, 1..2 out from the
+        // box, dirt below, air above (y oy-3 .. oy+3), written as SurvivalRun does it (setBlock 2 | 16: the water's
+        // onPlace still schedules its fluid tick, so it can spread where the terrain beside it is lower)
+        if std::env::var_os("MCB_SURV_MOAT").is_some() {
+            let (water, dirt) = (tb.default_of("water"), tb.default_of("dirt"));
+            for z in oz - 3..oz + sz + 3 { for x in ox - 3..ox + sx + 3 {
+                let d = (ox - x).max(x - (ox + sx - 1)).max((oz - z).max(z - (oz + sz - 1)));
+                if !(1..=2).contains(&d) { continue; }
+                for y in oy - 3..=oy + 3 {
+                    let s = if y <= oy - 1 && y >= oy - 2 { water } else if y == oy - 3 { dirt } else { 0 };
+                    w.set_block(p(x, y, z), s, crate::world::F_CLIENTS | crate::world::F_KNOWN_SHAPE);
+                }
+            } }
+        }
         // ---- the reset snapshot (after the hut is built, before it is filled)
         let (sx0, sz0) = (gx0 - 8, gz0 - 8);
         let sy0 = (gy0 - 4).max(-64);
