@@ -75,8 +75,17 @@ fn main() {
     for _ in 0..2000 { sim.tick(); }
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     check(ms < 4000.0, format!("2000 idle ticks with random ticks over a {}x{}x{} world in {ms:.0} ms", sim.w.nx, sim.w.ny, sim.w.nz));
+    // falls (MCB_HARNESS_FALLS only): 10 blocks onto the roof, 7 damage x 0.2 (feather falling IV + protection IV)
+    sim.pl.harness_falls = true;
+    sim.pl.health = 20.0;
+    sim.admin_teleport(hut.stand_x as f64 + 0.5, hut.floor_y as f64 + 14.0, hut.stand_z as f64 + 0.5);
+    sim.tick();
+    for _ in 0..60 { sim.tick(); if sim.on_ground() { break; } }
+    check((sim.health() - 18.6).abs() < 1e-4 && sim.pl.last_damage == "fall", format!("a 10-block fall with the kit: health {} ({})", sim.health(), sim.pl.last_damage));
+    sim.pl.harness_falls = false;
     // starving
     sim.pl.food_level = 0; sim.pl.saturation = 0.0;
+    sim.pl.health = 20.0;
     let hp0 = sim.health();
     for _ in 0..800 { sim.tick(); }
     check(sim.health() < hp0 && sim.pl.last_damage == "starve", format!("starving: health {hp0} -> {} ({})", sim.health(), sim.pl.last_damage));

@@ -280,6 +280,7 @@ impl Player {
             if self.key_presses.sprint { self.sprinting = true; }
         }
         if self.sprinting && (!food_ok || !has_forward || (self.horizontal_collision && !self.minor_horizontal_collision)) { self.sprinting = false; }
+        let pos0 = self.pos;
         // ---- Player.aiStep: ServerPlayer.tickRegeneration (peaceful difficulty only; the survival env is hard)
         if !w.survival {
             if self.tick_count % 20 == 0 {
@@ -330,6 +331,11 @@ impl Player {
                 let left = self.inventory_add(it, n);
                 if left < n { w.items[k].count = left; if left == 0 { w.items[k].removed = true; } }
             }
+        }
+        // (MCB_HARNESS_FALLS) BotPlayer.aiStep after super.aiStep: ServerPlayer.doCheckFallDamage(movement this tick)
+        if self.harness_falls && w.survival && !self.removed {
+            let d = [self.pos[0] - pos0[0], self.pos[1] - pos0[1], self.pos[2] - pos0[2]];
+            self.do_check_fall_damage(w, d);
         }
         // ---- Player.tick tail: updatePlayerPose
         self.update_pose(w);
@@ -421,6 +427,31 @@ impl Player {
             if self.air <= -20 { self.air = 0; self.hurt(w, 2.0, sv::DROWN); }
         } else if self.air < 300 {
             self.air = (self.air + 4).min(300);
+        }
+    }
+
+    /// ServerPlayer.doCheckFallDamage -> LivingEntity / Entity.checkFallDamage: falling (not in water) adds to
+    /// fallDistance; landing calls the block's fallOn (Block.fallOn: causeFallDamage(fd, 1); hay bale / honey 0.2,
+    /// bed 0.5, slime 0 unless sneaking, powder snow none) and resets it. Damage = floor(fd + 1e-6 - 3) x modifier
+    /// (safe_fall_distance 3), type fall (feather falling IV + protection IV: x0.2).
+    fn do_check_fall_damage(&mut self, w: &mut World, d: [f64; 3]) {
+        self.check_supporting_block(w, Some(d));
+        if self.in_fluid(w, false) { self.fall_distance = 0.0; return; }
+        if d[1] < 0.0 { self.fall_distance -= d[1]; }
+        if self.on_ground {
+            if self.fall_distance > 0.0 {
+                let st = w.get(self.on_pos(w, 0.2f32));
+                let modifier: Option<f32> = if crate::is_blk!(st, "hay_block") || crate::is_blk!(st, "honey_block") { Some(0.2) }
+                    else if kind_of(st) == Kind::BedBlock { Some(0.5) }
+                    else if crate::is_blk!(st, "slime_block") { if self.shift_key_down { Some(1.0) } else { Some(0.0) } }
+                    else if kind_of(st) == Kind::PowderSnowBlock { None }
+                    else { Some(1.0) };
+                if let Some(m) = modifier {
+                    let dmg = ((self.fall_distance + 1.0e-6 - 3.0) * m as f64).floor() as i32;
+                    if dmg > 0 { self.hurt(w, dmg as f32, sv::FALL); }
+                }
+            }
+            self.fall_distance = 0.0;
         }
     }
 
@@ -671,6 +702,7 @@ impl Player {
         }
         // handleOnClimbable
         if self.on_climbable(w) {
+            self.fall_distance = 0.0;
             let m = 0.15f32 as f64;
             self.vel[0] = self.vel[0].clamp(-m, m);
             self.vel[2] = self.vel[2].clamp(-m, m);
@@ -698,7 +730,9 @@ impl Player {
     /// Player.maybeBackOffFromEdge
     fn back_off_from_edge(&self, w: &World, delta: [f64; 3]) -> [f64; 3] {
         let max_down = 0.6f32;
-        let above_ground = self.on_ground || (0.0 < max_down as f64 && !self.can_fall_at_least(w, 0.0, 0.0, max_down as f64 - 0.0));
+        // (fallDistance is 0 unless MCB_HARNESS_FALLS counts the falls)
+        let fd = self.fall_distance;
+        let above_ground = self.on_ground || (fd < max_down as f64 && !self.can_fall_at_least(w, 0.0, 0.0, max_down as f64 - fd));
         if !(delta[1] > 0.0) && self.shift_key_down && above_ground {
             let (mut dx, mut dz) = (delta[0], delta[2]);
             let sgn = |v: f64| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { v };

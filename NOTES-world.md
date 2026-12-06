@@ -64,8 +64,9 @@ Things the bot half reads/calls:
 BotPlayer is a ServerPlayer (client-authoritative), so Entity.move never calls checkFallDamage for it; only with
 MCB_HARNESS_FALLS (BotPlayer.aiStep -> doCheckFallDamage) are falls counted. The j0a traces' switches have no
 MCB_HARNESS_FALLS, so in Java the bot never takes fall damage and fallDistance stays 0 (maybeBackOffFromEdge's
-isAboveGround with fallDistance 0, as the sim already does). The sim does the same (no fall damage); `pl.harness_falls`
-reads MCB_HARNESS_FALLS but the doCheckFallDamage port is NOT written (open). Feather falling / protection numbers are in
+isAboveGround with fallDistance 0, as the sim already does). The sim does the same (no fall damage). With MCB_HARNESS_FALLS (`pl.harness_falls`, read
+from the environment) the port of doCheckFallDamage runs (fallDistance, fallOn modifiers of hay/honey/bed/slime/powder
+snow, water and climbables reset it, floor(fd - 3) x modifier, then armour/feather falling: a 10-block fall = 1.4). Feather falling / protection numbers are in
 `rules::survival::after_armor_and_enchantments` for when it is.
 Also: ServerPlayer.checkMovementStatistics runs only from movement packets, which BotPlayer never sends: sprinting /
 swimming cost no exhaustion in Java. Exhaustion sources: jumps (0.05 / 0.2 sprint-jump), breaking with the right tool
@@ -90,6 +91,9 @@ swimming cost no exhaustion in Java. Exhaustion sources: jumps (0.05 / 0.2 sprin
   flagged and counts as `unmodelled`; the count written is the deterministic base.
 - Death: everything carried (36 slots, offhand, armour feet..head) thrown as item entities (pickup delay 40) when drops
   are on (always in survival).
+- `surv_check <rows.tsv>` (src/bin/surv_check.rs): scenario checks on a real site - stands on the hut floor, clock,
+  pickaxe speed, eating 2 steaks, sleeping through the night (wakes at day time 0), 2000 idle ticks with random ticks
+  (~0.1 ms/tick), a 10-block fall with MCB_HARNESS_FALLS, starving to 10. All PASS.
 - Not modelled: sweet berry bush / cactus contact are; magma, campfire, in_wall, freeze existed. Not: drowning in a
   bubble column edge cases, fire from fire blocks (in_fire), suffocation in the sleeping pose, absorption, effects.
 - Items: non-block items appended to data/items.tsv (kit + drop items like coal, flint, stick, snowball...). The depot
