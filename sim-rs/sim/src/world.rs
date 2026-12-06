@@ -104,6 +104,12 @@ pub struct World {
     /// (see `get`); `stone` is what lies below it
     pub terrain: bool,
     stone: S,
+    /// (survival) Level.rainLevel / thunderLevel (0..1, 0.01 a tick towards the weather), skyDarken
+    pub rain_level: f32, pub thunder_level: f32, pub sky_darken: i32,
+    /// (survival) Level.randValue (the random-tick position LCG) and the level random (weather draws)
+    pub rand_value: i32, pub level_rng: crate::items::LegacyRandom,
+    /// (survival) set by BedBlock.useWithoutItem: the bed head the clicking player tries to sleep in (Sim takes it)
+    pub bed_click: Option<P>,
 }
 
 impl World {
@@ -123,6 +129,7 @@ impl World {
             rng: 0x5DEECE66D, opened_menu: None,
             n_set: 0, n_shape: 0, n_neighbor: 0, n_ticks: 0, unmodelled: 0, items: Vec::new(), drops_on: false, drop_rng: crate::items::LegacyRandom::new(1), next_entity_id: 1000, vib_listeners: 0, player_died: false, rand_draws: 0, level_time: 0, survival: false, day_ticks: 0, raining: false, thundering: false, rain_time: 0, thunder_time: 0, clear_weather_time: 0,
             terrain: false, stone: tb.default_of("stone"),
+            rain_level: 0.0, thunder_level: 0.0, sky_darken: 0, rand_value: 0, level_rng: crate::items::LegacyRandom::new(0), bed_click: None,
         };
         // the ground layer inside the box
         if ground_top >= y0 && ground_top < y0 + ny {

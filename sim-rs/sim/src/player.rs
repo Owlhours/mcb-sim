@@ -7,6 +7,7 @@ use crate::physics::*;
 use crate::rules;
 use crate::tables::*;
 use crate::world::{Stack, World};
+use crate::rules::survival as sv;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Input {
@@ -22,9 +23,11 @@ pub struct Input {
 pub const POSE_STANDING: u8 = 0;
 pub const POSE_CROUCHING: u8 = 1;
 pub const POSE_SWIMMING: u8 = 2;
+/// (survival) Pose.SLEEPING: a 0.2 x 0.2 box (EntityDimensions.fixed(0.2, 0.2)), eyes at 0.2
+pub const POSE_SLEEPING: u8 = 3;
 const WIDTH: f32 = 0.6;
-const HEIGHTS: [f32; 3] = [1.8, 1.5, 0.6];
-const EYES: [f32; 3] = [1.62, 1.27, 0.4];
+const HEIGHTS: [f32; 4] = [1.8, 1.5, 0.6, 0.2];
+const EYES: [f32; 4] = [1.62, 1.27, 0.4, 0.2];
 
 pub struct Player {
     pub pos: [f64; 3],
@@ -95,6 +98,24 @@ pub struct Player {
     pub use_item_ticks: i32, pub allow_item_use: bool,
     /// (survival) Entity.fallDistance, air supply (300 = full)
     pub fall_distance: f64, pub air: i32,
+    /// (survival) worn armour (head, chest, legs, feet: `rules::survival::HEAD..FEET`) and the off hand
+    pub armor: [Stack; 4], pub offhand: Stack,
+    /// (survival) the damage type of the last hurt that took (LivingEntity.lastDamageSource), "" before any
+    pub last_damage: &'static str,
+    /// (survival) the mining_efficiency attribute as of the last equipment update (LivingEntity.detectEquipmentUpdates)
+    pub mining_eff: f32,
+    /// (survival) Entity.remainingFireTicks
+    pub fire_ticks: i32,
+    /// (survival) the item being used (eaten) and the bed slept in (LivingEntity.getSleepingPos), the respawn point
+    pub use_item: Stack, pub sleeping_pos: Option<P>, pub respawn: Option<P>,
+    /// (survival) the player's random (Entity.random: DetRand seeds it with 0x2545F4914F6CDD1D ^ salt at the start).
+    /// Java draws from it in places the sim does not model (sounds), so its draws (death drops, respiration) are
+    /// Java-like, not Java's.
+    pub rng: crate::items::LegacyRandom,
+    /// (survival) MCB_HARNESS_FALLS: the harness counts the bot's falls (BotPlayer: doCheckFallDamage after aiStep).
+    /// Off in the survival env as Java runs it (BotPlayer is client-authoritative: Entity.move never counts its falls,
+    /// so the bot takes no fall damage and fallDistance stays 0).
+    pub harness_falls: bool,
 }
 
 fn scaffolding_item() -> u16 {
@@ -103,7 +124,7 @@ fn scaffolding_item() -> u16 {
 }
 
 fn make_bb(pos: [f64; 3], pose: u8) -> Aabb {
-    let w = (WIDTH / 2.0f32) as f64;
+    let w = (if pose == POSE_SLEEPING { 0.2f32 } else { WIDTH } / 2.0f32) as f64;
     Aabb::new(pos[0] - w, pos[1], pos[2] - w, pos[0] + w, pos[1] + HEIGHTS[pose as usize] as f64, pos[2] + w)
 }
 
@@ -117,6 +138,8 @@ impl Player {
             block_pos: p(floor(x), floor(y), floor(z)), in_block_state: None, was_in_powder_snow: false, is_in_powder_snow: false,
             pending_keys: Input::default(), key_presses: Input::default(), move_vector: [0.0; 2], last_sent_input: Input::default(), crouching: false,
             sprint_trigger_time: 0, inv: [Stack::default(); 36], health: 20.0, food_level: 20, saturation: 5.0, exhaustion: 0.0, food_timer: 0, invulnerable_time: 0, last_hurt: 0.0, tick_count: 0, death_time: 0, died: false, ticks_frozen: 0, frost_slow: 0.0, removed: false, selected: 0, movements: Vec::new(), tick_start_pos: pos, piston_deltas: [0.0; 3], piston_deltas_time: -1, sleeping: false, sleep_counter: 0, use_item_ticks: 0, allow_item_use: false, fall_distance: 0.0, air: 300,
+            armor: [Stack::default(); 4], offhand: Stack::default(), last_damage: "", mining_eff: 0.0, fire_ticks: 0, use_item: Stack::default(), sleeping_pos: None, respawn: None,
+            rng: crate::items::LegacyRandom::new(0x2545F4914F6CDD1Du64 as i64), harness_falls: std::env::var_os("MCB_HARNESS_FALLS").is_some(),
             move_dist: 0.0, fly_dist: 0.0, next_step: 1.0,
         }
     }
@@ -189,20 +212,41 @@ impl Player {
 
     // ------------------------------------------------------------------ one tick (ServerPlayer.doTick)
     pub fn tick(&mut self, w: &mut World) {
+        // (survival) Player.tick before super.tick: the sleep counter; a sleeper wakes when the bed rule says no more
+        if w.survival {
+            if self.sleeping {
+                self.sleep_counter = (self.sleep_counter + 1).min(100);
+                if !w.is_dark_outside() { self.stop_sleep_in_bed(w, false); }
+            } else if self.sleep_counter > 0 {
+                self.sleep_counter += 1;
+                if self.sleep_counter >= 110 { self.sleep_counter = 0; }
+            }
+        }
         // Entity.baseTick
         self.tick_start_pos = self.pos;
         self.movements.clear();
         self.in_block_state = None;
         self.was_in_powder_snow = self.is_in_powder_snow;
         self.is_in_powder_snow = false;
-        // ---- LivingEntity.baseTick: suffocation, then the death timer
-        if self.health > 0.0 && self.is_in_wall(w) { self.hurt(w, 1.0, 0.0); }
+        // (survival) Entity.baseTick: burning (on_fire every 20 ticks of remainingFireTicks, not while in lava)
+        if w.survival && self.fire_ticks > 0 {
+            if self.fire_ticks % 20 == 0 && !self.in_fluid(w, true) { self.hurt(w, 1.0, sv::ON_FIRE); }
+            self.fire_ticks -= 1;
+        }
+        // ---- LivingEntity.baseTick: suffocation, (survival) air, then the death timer
+        if self.health > 0.0 && self.is_in_wall(w) { self.hurt(w, 1.0, sv::IN_WALL); }
+        if w.survival && self.health > 0.0 { self.tick_air(w); }
         if self.health <= 0.0 {
             self.death_time += 1;
             if self.death_time >= 20 { self.removed = true; }
         }
         // LivingEntity.tick: a removed entity has no aiStep; ServerPlayer.doTick still ticks the food data
-        if self.removed { self.food_tick(); return; }
+        if self.removed { self.food_tick(w); return; }
+        // (survival) LivingEntity.tick: updatingUsingItem, detectEquipmentUpdates (the held tool's mining_efficiency)
+        if w.survival {
+            self.updating_using_item();
+            self.mining_eff = sv::mining_efficiency(self.held());
+        }
         // ---- BotPlayer.aiStep: LocalPlayer.aiStep up to super.aiStep()
         if self.sprint_trigger_time > 0 { self.sprint_trigger_time -= 1; }
         let was_shift = self.key_presses.shift;
@@ -223,22 +267,27 @@ impl Player {
         self.move_towards_closest_space(w, self.pos[0] - wd, self.pos[2] - wd);
         self.move_towards_closest_space(w, self.pos[0] + wd, self.pos[2] - wd);
         self.move_towards_closest_space(w, self.pos[0] + wd, self.pos[2] + wd);
-        if was_shift || self.key_presses.backward { self.sprint_trigger_time = 0; }
+        let using = self.use_item_ticks > 0;
+        if was_shift || using || self.key_presses.backward { self.sprint_trigger_time = 0; }
         let has_forward = self.move_vector[1] > 1.0e-5f32;
         let moving_slowly = self.crouching || self.pose == POSE_SWIMMING;
-        if !self.sprinting && has_forward && !moving_slowly {
+        // (BotPlayer.isSprintingPossible: hasEnoughFoodToDoExhaustiveManoeuvres - food > 6 - matters in survival only)
+        let food_ok = self.food_level > 6 || !w.survival;
+        if !self.sprinting && has_forward && !moving_slowly && !using && food_ok {
             if !had_forward {
                 if self.sprint_trigger_time > 0 { self.sprinting = true; } else { self.sprint_trigger_time = 7; }
             }
             if self.key_presses.sprint { self.sprinting = true; }
         }
-        if self.sprinting && (!has_forward || (self.horizontal_collision && !self.minor_horizontal_collision)) { self.sprinting = false; }
-        // ---- Player.aiStep: ServerPlayer.tickRegeneration (peaceful difficulty)
-        if self.tick_count % 20 == 0 {
-            if self.health < 20.0 { self.heal(1.0); }
-            if self.saturation < 20.0 { self.saturation += 1.0; }
+        if self.sprinting && (!food_ok || !has_forward || (self.horizontal_collision && !self.minor_horizontal_collision)) { self.sprinting = false; }
+        // ---- Player.aiStep: ServerPlayer.tickRegeneration (peaceful difficulty only; the survival env is hard)
+        if !w.survival {
+            if self.tick_count % 20 == 0 {
+                if self.health < 20.0 { self.heal(1.0); }
+                if self.saturation < 20.0 { self.saturation += 1.0; }
+            }
+            if self.tick_count % 10 == 0 && self.food_level < 20 { self.food_level += 1; }
         }
-        if self.tick_count % 10 == 0 && self.food_level < 20 { self.food_level += 1; }
         // ---- LivingEntity.aiStep
         if self.no_jump_delay > 0 { self.no_jump_delay -= 1; }
         if self.vel[0] * self.vel[0] + self.vel[2] * self.vel[2] < 9.0e-6 { self.vel[0] = 0.0; self.vel[2] = 0.0; }
@@ -248,8 +297,8 @@ impl Player {
         self.xxa = mv[0];
         self.zza = mv[1];
         self.jumping = self.key_presses.jump;
-        // isImmobile: a dying body takes no input
-        if self.health <= 0.0 { self.jumping = false; self.xxa = 0.0; self.zza = 0.0; }
+        // isImmobile: a dying (or sleeping) body takes no input
+        if self.health <= 0.0 || self.sleeping { self.jumping = false; self.xxa = 0.0; self.zza = 0.0; }
         if self.jumping {
             if self.on_ground && self.no_jump_delay == 0 {
                 self.jump_from_ground(w);
@@ -270,7 +319,7 @@ impl Player {
         if self.ticks_frozen > 0 && w.get(self.on_pos(w, 0.2f32)) != 0 {
             self.frost_slow = (-0.05f32 * (self.ticks_frozen.min(140) as f32 / 140 as f32)) as f64;
         }
-        if self.tick_count % 40 == 0 && self.ticks_frozen >= 140 { self.hurt(w, 1.0, 0.0); }
+        if self.tick_count % 40 == 0 && self.ticks_frozen >= 140 { self.hurt(w, 1.0, sv::FREEZE); }
         // ---- Player.aiStep: touching item entities (the capped env: drops) - ItemEntity.playerTouch
         if self.health > 0.0 && !w.items.is_empty() {
             let area = self.bb.inflate3(1.0, 0.5, 1.0);
@@ -285,7 +334,7 @@ impl Player {
         // ---- Player.tick tail: updatePlayerPose
         self.update_pose(w);
         // ---- ServerPlayer.doTick: foodData.tick
-        self.food_tick();
+        self.food_tick(w);
     }
 
     /// ServerPlayer.tick, the part that concerns the body: called once per server-side tick of the player.
@@ -300,11 +349,13 @@ impl Player {
     /// Player.causeFoodExhaustion -> FoodData.addExhaustion
     pub fn cause_food_exhaustion(&mut self, amount: f32) { self.exhaustion = (self.exhaustion + amount).min(40.0); }
 
-    /// FoodData.tick (peaceful difficulty, natural regeneration on)
-    fn food_tick(&mut self) {
+    /// FoodData.tick (natural regeneration on; peaceful difficulty in the depot env, hard in the survival env: the
+    /// food level drops when exhaustion runs out with no saturation left, and starving hurts down to 0 health)
+    fn food_tick(&mut self, w: &mut World) {
         if self.exhaustion > 4.0 {
             self.exhaustion -= 4.0;
             if self.saturation > 0.0 { self.saturation = (self.saturation - 1.0).max(0.0); }
+            else if w.survival { self.food_level = (self.food_level - 1).max(0); }
         }
         if self.saturation > 0.0 && self.is_hurt() && self.food_level >= 20 {
             self.food_timer += 1;
@@ -321,11 +372,156 @@ impl Player {
                 self.cause_food_exhaustion(6.0);
                 self.food_timer = 0;
             }
+        } else if w.survival && self.food_level <= 0 {
+            self.food_timer += 1;
+            if self.food_timer >= 80 {
+                // hard difficulty: starving hurts at any health
+                self.hurt(w, 1.0, sv::STARVE);
+                self.food_timer = 0;
+            }
         } else {
             self.food_timer = 0;
         }
     }
 
+    // ------------------------------------------------------------------ (survival) fluids, air
+    /// Entity.isInWater / isInLava (as updateFluidHeightAndDoFluidPushing finds them): the box deflated by 0.001
+    /// reaches below the fluid surface of a cell of that fluid. Stage A: fluids do not push or slow the body.
+    pub fn in_fluid(&self, w: &World, lava: bool) -> bool {
+        let b = self.bb.deflate(0.001);
+        for x in floor(b.min[0])..=floor(b.max[0] - 1.0e-9).max(floor(b.min[0])) {
+            for y in floor(b.min[1])..=floor(b.max[1]) {
+                for z in floor(b.min[2])..=floor(b.max[2] - 1.0e-9).max(floor(b.min[2])) {
+                    let q = p(x, y, z);
+                    let s = w.get(q);
+                    if !sv::is_fluid_of(s, lava) { continue; }
+                    let h = y as f64 + sv::fluid_height(w, s, q) as f64;
+                    if h >= b.min[1] { return true; }
+                }
+            }
+        }
+        false
+    }
+    /// Entity.isEyeInFluid(WATER) (Entity.updateFluidOnEyes: the eye 0.11111111 lower, below the water's surface)
+    pub fn eye_in_water(&self, w: &World) -> bool {
+        let ey = self.pos[1] + self.eye_height() as f64 - 0.11111111f32 as f64;
+        let q = p(floor(self.pos[0]), floor(ey), floor(self.pos[2]));
+        let s = w.get(q);
+        sv::is_fluid_of(s, false) && q.y as f64 + sv::fluid_height(w, s, q) as f64 > ey
+    }
+    /// LivingEntity.baseTick's air supply: under water (not in a bubble column) air goes down - the kit helmet's
+    /// respiration III (oxygen_bonus 3) keeps it with chance 3/4, drawn from the player's random - and at -20 the
+    /// player takes 2 drowning damage and has 0; out of water it comes back 4 a tick.
+    fn tick_air(&mut self, w: &mut World) {
+        let eye_q = p(floor(self.pos[0]), floor(self.pos[1] + self.eye_height() as f64), floor(self.pos[2]));
+        if self.eye_in_water(w) && !crate::is_blk!(w.get(eye_q), "bubble_column") {
+            let bonus = if sv::is_kit_helmet(self.armor[sv::HEAD]) { 3.0f64 } else { 0.0 };
+            let keep = bonus > 0.0 && self.rng.next_double() >= 1.0 / (bonus + 1.0);
+            if !keep { self.air -= 1; }
+            if self.air <= -20 { self.air = 0; self.hurt(w, 2.0, sv::DROWN); }
+        } else if self.air < 300 {
+            self.air = (self.air + 4).min(300);
+        }
+    }
+
+    // ------------------------------------------------------------------ (survival) using items: eating
+    /// ServerPlayerGameMode.useItem -> ItemStack.use -> Consumable.startConsuming for the held stack: food the player
+    /// can eat (food below 20) starts being used (32 ticks); anything else does nothing here.
+    pub fn use_held_item(&mut self) {
+        let held = self.held();
+        if held.count == 0 || self.use_item_ticks > 0 { return; }
+        if sv::food_of(held.item).is_none() { return; }
+        if self.food_level >= 20 { return; }
+        self.use_item = held;
+        self.use_item_ticks = sv::EAT_TICKS;
+    }
+    /// LivingEntity.updatingUsingItem: still the same item in hand -> one tick less, at 0 completeUsingItem (the food
+    /// eaten, one taken from the stack); another item -> stopUsingItem
+    fn updating_using_item(&mut self) {
+        if self.use_item_ticks <= 0 { return; }
+        let held = self.held();
+        if held.count == 0 || held.item != self.use_item.item { self.stop_using_item(); return; }
+        self.use_item_ticks -= 1;
+        if self.use_item_ticks == 0 {
+            if let Some((n, sat)) = sv::food_of(held.item) {
+                // FoodData.eat -> add
+                self.food_level = (n + self.food_level).clamp(0, 20);
+                self.saturation = (sat + self.saturation).clamp(0.0, self.food_level as f32);
+            }
+            self.consume_held();
+            self.stop_using_item();
+        }
+    }
+    /// LivingEntity.stopUsingItem (also releaseUsingItem: food does nothing on release)
+    pub fn stop_using_item(&mut self) { self.use_item = Stack::default(); self.use_item_ticks = 0; }
+
+    // ------------------------------------------------------------------ (survival) beds
+    /// ServerPlayer.startSleepInBed(head) after BedBlock.useWithoutItem: the bed rule (sleep when dark outside, set
+    /// the spawn always), within 3 / 2 / 3 of the head or the foot, the two cells above the bed free (not
+    /// suffocating), no monster near (no mobs here); then LivingEntity.startSleeping (the bed occupied, the body on
+    /// it in the sleeping pose). Returns whether the player sleeps.
+    pub fn start_sleep_in_bed(&mut self, w: &mut World, head: P) -> bool {
+        if self.sleeping || self.health <= 0.0 || self.died { return false; }
+        let bs = w.get(head);
+        let Some(f) = get(bs, crate::props::P_FACING) else { return false };
+        let facing = dir_of(f);
+        let reach = |q: P| -> bool { (self.pos[0] - (q.x as f64 + 0.5)).abs() <= 3.0 && (self.pos[1] - q.y as f64).abs() <= 2.0 && (self.pos[2] - (q.z as f64 + 0.5)).abs() <= 3.0 };
+        if !(reach(head) || reach(head.rel(opposite(facing)))) { return false; }
+        let tb = t();
+        let free = |q: P| -> bool { !tb.suffocating.get(w.get(q) as usize).copied().unwrap_or(tb.full_cube[w.get(q) as usize]) };
+        if !free(head.above()) || !free(head.above().rel(opposite(facing))) { return false; }
+        // canSetSpawn: always
+        self.respawn = Some(head);
+        if !w.is_dark_outside() { return false; }
+        // LivingEntity.startSleeping
+        if kind_of(bs) == Kind::BedBlock { w.set_block(head, with_bool(bs, crate::props::P_OCCUPIED, true), 3); }
+        self.pose = POSE_SLEEPING;
+        self.set_pos(head.x as f64 + 0.5, head.y as f64 + 0.6875, head.z as f64 + 0.5);
+        self.sleeping_pos = Some(head);
+        self.vel = [0.0; 3];
+        self.sleeping = true;
+        self.sleep_counter = 0;
+        self.stop_using_item();
+        true
+    }
+    /// Player.stopSleepInBed -> LivingEntity.stopSleeping: the bed no longer occupied, the body stands up where
+    /// BedBlock.findStandUpPosition finds room (else above the bed), standing pose; the sleep counter 0 when woken
+    /// forcefully, else 100. (The yaw it turns the body to is the client's to set again: the bot looks itself.)
+    pub fn stop_sleep_in_bed(&mut self, w: &mut World, forceful: bool) {
+        if let Some(bp) = self.sleeping_pos.take() {
+            let bs = w.get(bp);
+            if kind_of(bs) == Kind::BedBlock {
+                let facing = dir_of(val(bs, crate::props::P_FACING));
+                w.set_block(bp, with_bool(bs, crate::props::P_OCCUPIED, false), 3);
+                let up = self.find_stand_up(w, bp, facing).unwrap_or([bp.x as f64 + 0.5, bp.y as f64 + 1.1, bp.z as f64 + 0.5]);
+                self.set_pos(up[0], up[1], up[2]);
+            }
+        }
+        self.pose = POSE_STANDING;
+        let ps = self.pos;
+        self.set_pos(ps[0], ps[1], ps[2]);
+        self.sleeping = false;
+        self.sleep_counter = if forceful { 0 } else { 100 };
+    }
+    /// BedBlock.findStandUpPosition (not a bunk bed): the cells round the head, first those that are not
+    /// dangerous, each by DismountHelper.findSafeDismountLocation (a floor below 1 high, room for a standing player)
+    fn find_stand_up(&self, w: &World, head: P, forward: Dir) -> Option<[f64; 3]> {
+        let right = clockwise(forward);
+        // Direction.isFacingAngle(yaw)
+        let rad = self.yaw * (std::f64::consts::PI / 180.0) as f32;
+        let (dx, dz) = (-msin(rad as f64), mcos(rad as f64));
+        let (rx, rz) = (STEP[right as usize].0 as f32, STEP[right as usize].2 as f32);
+        let side = if rx * dx + rz * dz > 0.0 { opposite(right) } else { right };
+        let (sx, sz, fx, fz) = (STEP[side as usize].0, STEP[side as usize].2, STEP[forward as usize].0, STEP[forward as usize].2);
+        let offs = [(sx, sz), (sx - fx, sz - fz), (sx - fx * 2, sz - fz * 2), (-fx * 2, -fz * 2), (-sx - fx * 2, -sz - fz * 2), (-sx - fx, -sz - fz), (-sx, -sz),
+            (-sx + fx, -sz + fz), (fx, fz), (sx + fx, sz + fz), (0, 0), (-fx, -fz)];
+        for check in [true, false] {
+            for &(ox, oz) in &offs {
+                if let Some(v) = safe_dismount(w, p(head.x + ox, head.y, head.z + oz), check) { return Some(v); }
+            }
+        }
+        None
+    }
     /// Entity.isInWall: the eyes are inside a suffocating block's collision shape.
     fn is_in_wall(&self, w: &World) -> bool {
         let e = self.eye();
@@ -342,40 +538,66 @@ impl Player {
         false
     }
 
-    /// Entity.hurt for the damage sources this world has (campfire, magma, cactus, suffocation): ServerPlayer /
-    /// Player / LivingEntity.hurtServer without armour, effects, absorption or knockback (all these sources are in
-    /// the `no_knockback` tag and none scales with difficulty). `food_exhaustion` is the damage type's.
-    pub fn hurt(&mut self, w: &mut World, damage: f32, food_exhaustion: f32) -> bool {
+    /// Entity.hurt -> ServerPlayer / Player / LivingEntity.hurtServer for the damage sources this world has (all
+    /// in the `no_knockback` tag, none scales with difficulty, no shield, no effects): sleeping stops, the
+    /// invulnerability window, armour and enchantment protection (`rules::survival::after_armor_and_enchantments`:
+    /// nothing worn in the depot env), the damage type's food exhaustion, death.
+    pub fn hurt(&mut self, w: &mut World, damage: f32, ty: sv::Dmg) -> bool {
         if self.died || self.health <= 0.0 || damage == 0.0 { return false; }
+        if self.sleeping { self.stop_sleep_in_bed(w, true); }
         if self.invulnerable_time > 10 {
             if damage <= self.last_hurt { return false; }
             let d = damage - self.last_hurt;
-            self.actually_hurt(w, d, food_exhaustion);
+            self.actually_hurt(w, d, ty);
             self.last_hurt = damage;
         } else {
             self.last_hurt = damage;
             self.invulnerable_time = 20;
-            self.actually_hurt(w, damage, food_exhaustion);
+            self.actually_hurt(w, damage, ty);
         }
+        self.last_damage = ty.name;
         if self.health <= 0.0 { self.die(w); }
         true
     }
     /// Player.actuallyHurt
-    fn actually_hurt(&mut self, w: &World, damage: f32, food_exhaustion: f32) {
+    fn actually_hurt(&mut self, w: &World, damage: f32, ty: sv::Dmg) {
+        let damage = sv::after_armor_and_enchantments(&self.armor, &ty, damage);
         if damage != 0.0 {
-            self.cause_food_exhaustion(food_exhaustion);
+            self.cause_food_exhaustion(ty.exhaustion);
             self.health = (self.health - damage).clamp(0.0, 20.0);
             rules::vibrations::emit(w, rules::vibrations::Ev::EntityDamage, self.pos, rules::vibrations::Ctx::player(self.shift_key_down));
         }
     }
-    /// ServerPlayer.die: everything carried is dropped (the items lie about as entities, which are not modelled:
-    /// they scatter at random) and the connection waits for a respawn request that never comes.
+    /// ServerPlayer.die: everything carried is dropped and the connection waits for a respawn request that never
+    /// comes. Without block drops (the depot env) the items vanish; with them (capped env, survival) they become item
+    /// entities as Inventory.dropAll throws them (Player.drop(stack, true, false): eye - 0.3, pick-up delay 40, a
+    /// random throw from the player's random), the 36 slots then the armour (feet, legs, chest, head) and the off hand.
     fn die(&mut self, w: &mut World) {
         rules::vibrations::emit(w, rules::vibrations::Ev::EntityDie, self.pos, rules::vibrations::Ctx::player(self.shift_key_down));
+        if self.sleeping { self.stop_sleep_in_bed(w, true); }
+        if w.survival && w.drops_on {
+            let mut all: Vec<Stack> = self.inv.to_vec();
+            // EntityEquipment's map in EquipmentSlot order: offhand, feet, legs, chest, head
+            all.push(self.offhand);
+            for k in [sv::FEET, sv::LEGS, sv::CHEST, sv::HEAD] { all.push(self.armor[k]); }
+            for st in all { if st.count > 0 { self.throw_item(w, st); } }
+            self.armor = [Stack::default(); 4];
+            self.offhand = Stack::default();
+        }
+        self.use_item = Stack::default(); self.use_item_ticks = 0;
         self.inv = [Stack::default(); 36];
         self.ticks_frozen = 0;
         self.died = true;
         w.player_died = true;
+    }
+    /// LivingEntity.drop(stack, randomly = true, retainOwnership = false) -> createItemStackToDrop
+    fn throw_item(&mut self, w: &mut World, st: Stack) {
+        let y = self.pos[1] + self.eye_height() as f64 - 0.3f32 as f64;
+        let pow = self.rng.next_float() * 0.5f32;
+        let dir = self.rng.next_float() * (std::f64::consts::PI * 2.0) as f32;
+        let v = [(-msin(dir as f64) * pow) as f64, 0.2f32 as f64, (mcos(dir as f64) * pow) as f64];
+        w.next_entity_id += 1;
+        w.items.push(crate::items::ItemEnt { id: w.next_entity_id, pos: [self.pos[0], y, self.pos[2]], vel: v, item: st.item, count: st.count, age: 0, pickup_delay: 40, on_ground: false, tick_count: 0, removed: false });
     }
 
     fn modify_input(&self, v: [f32; 2], moving_slowly: bool) -> [f32; 2] {
@@ -735,7 +957,7 @@ impl Player {
                 }
                 if rules::vibrations::is_sensor(es) { rules::vibrations::step_on(w, ep, es, self.pos); }
                 // MagmaBlock.stepOn
-                if crate::is_blk!(es, "magma_block") && !self.shift_key_down { self.hurt(w, 1.0, 0.1); }
+                if crate::is_blk!(es, "magma_block") && !self.shift_key_down { self.hurt(w, 1.0, sv::HOT_FLOOR); }
                 rules::step_on(w, es, ep, self.shift_key_down);
             }
         }
@@ -786,10 +1008,26 @@ impl Player {
             Kind::WebBlock => { self.stuck_speed_multiplier = [0.25, 0.05f32 as f64, 0.25]; }
             Kind::CampfireBlock => {
                 // CampfireBlock.entityInside: fireDamage 1, soul campfire 2
-                if crate::tables::is_true(s, crate::props::P_LIT) { self.hurt(w, if crate::is_blk!(s, "soul_campfire") { 2.0 } else { 1.0 }, 0.1); }
+                if crate::tables::is_true(s, crate::props::P_LIT) { self.hurt(w, if crate::is_blk!(s, "soul_campfire") { 2.0 } else { 1.0 }, sv::CAMPFIRE); }
             }
-            Kind::CactusBlock => { self.hurt(w, 1.0, 0.1); }
-            Kind::SweetBerryBushBlock => { self.stuck_speed_multiplier = [0.8f32 as f64, 0.75, 0.8f32 as f64]; }
+            Kind::CactusBlock => { self.hurt(w, 1.0, sv::CACTUS); }
+            Kind::SweetBerryBushBlock => {
+                self.stuck_speed_multiplier = [0.8f32 as f64, 0.75, 0.8f32 as f64];
+                // (survival) SweetBerryBushBlock.entityInside: age > 0 and the entity moved (on the server: the movement
+                // since the last tick, |dx| or |dz| >= 0.003) -> 1 damage
+                if w.survival && get(s, crate::props::P_AGE).unwrap_or(0) > 0 {
+                    let (dx, dz) = ((self.pos[0] - self.tick_start_pos[0]).abs(), (self.pos[2] - self.tick_start_pos[2]).abs());
+                    if dx >= 0.003f32 as f64 || dz >= 0.003f32 as f64 { self.hurt(w, 1.0, sv::SWEET_BERRY_BUSH); }
+                }
+            }
+            // (survival) LavaFluid.entityInside: LAVA_IGNITE (15 s of fire) then lavaHurt (4); water puts fire out
+            Kind::LiquidBlock if w.survival => {
+                let h = crate::rules::survival::fluid_height(w, s, q);
+                if self.bb.min[1] < q.y as f64 + h as f64 {
+                    if crate::is_blk!(s, "lava") { self.fire_ticks = self.fire_ticks.max(300); self.hurt(w, 4.0, sv::LAVA); }
+                    else { self.fire_ticks = 0; }
+                }
+            }
             Kind::PowderSnowBlock => {
                 let ins = self.in_block_state(w);
                 if kind_of(ins) == Kind::PowderSnowBlock { self.stuck_speed_multiplier = [0.9f32 as f64, 1.5, 0.9f32 as f64]; }
@@ -820,6 +1058,7 @@ impl Player {
     }
 
     fn update_pose(&mut self, w: &World) {
+        if self.sleeping { if self.pose != POSE_SLEEPING { self.pose = POSE_SLEEPING; self.bb = make_bb(self.pos, self.pose); } return; }
         if self.can_fit(w, POSE_SWIMMING) {
             let desired = if self.shift_key_down { POSE_CROUCHING } else { POSE_STANDING };
             let actual = if self.can_fit(w, desired) { desired } else if self.can_fit(w, POSE_CROUCHING) { POSE_CROUCHING } else { POSE_SWIMMING };
@@ -827,6 +1066,15 @@ impl Player {
                 self.pose = actual;
                 self.bb = make_bb(self.pos, self.pose);
             }
+        }
+    }
+
+    /// (survival) Wearing armour: an armour item in the inventory goes on where its slot is empty (SurvivalRun.equipArmor)
+    pub fn equip_armor(&mut self) {
+        for i in 0..36 {
+            let st = self.inv[i];
+            if st.count == 0 { continue; }
+            if let Some(k) = sv::armor_slot(st.item) { if self.armor[k].count == 0 { self.armor[k] = st; self.inv[i] = Stack::default(); } }
         }
     }
 
@@ -861,4 +1109,33 @@ impl Player {
         let s = &mut self.inv[self.selected];
         if s.count > 0 { s.count -= 1; if s.count == 0 { s.item = 0; } }
     }
+}
+
+/// DismountHelper.findSafeDismountLocation for a player: the floor height in the cell (its non-climbable collision
+/// shape's top, or the one below's top - 1 when that reaches 1), below 1; a standing player's box there free of
+/// block collisions; not inside invalid_spawn_inside blocks; with `check_dangerous` not in or on a dangerous block
+/// (EntityType.isBlockDangerous for a player: fire, lava, magma, campfires, sweet berry bushes, wither roses,
+/// cactus, powder snow).
+fn safe_dismount(w: &World, q: P, check_dangerous: bool) -> Option<[f64; 3]> {
+    let tb = t();
+    let dangerous = |s: S| -> bool {
+        matches!(kind_of(s), Kind::FireBlock | Kind::SweetBerryBushBlock | Kind::CactusBlock | Kind::PowderSnowBlock)
+            || crate::is_blk!(s, "soul_fire") || crate::is_blk!(s, "magma_block") || crate::is_blk!(s, "wither_rose") || crate::is_blk!(s, "lava") || (kind_of(s) == Kind::CampfireBlock && is_true(s, crate::props::P_LIT))
+    };
+    if check_dangerous && dangerous(w.get(q)) { return None; }
+    let shape_top = |c: P| -> Option<f64> {
+        let s = w.get(c);
+        if crate::in_tag!(s, "climbable") || (kind_of(s) == Kind::TrapDoorBlock && is_true(s, crate::props::P_OPEN)) { return None; }
+        let sh = &tb.shapes[tb.col_shape[s as usize] as usize];
+        if sh.empty { None } else { Some(sh.boxes.iter().map(|b| b[4]).fold(f64::MIN, f64::max)) }
+    };
+    let floor_h = match shape_top(q) { Some(t) => t, None => match shape_top(q.below()) { Some(b) if b >= 1.0 => b - 1.0, _ => f64::NEG_INFINITY } };
+    if floor_h.is_infinite() || floor_h >= 1.0 { return None; }
+    if check_dangerous && floor_h <= 0.0 && dangerous(w.get(q.below())) { return None; }
+    let pos = [q.x as f64 + 0.5, q.y as f64 + floor_h, q.z as f64 + 0.5];
+    let bb = make_bb(pos, POSE_STANDING);
+    let ctx = Ctx { descending: false, bottom: pos[1], entity: false, falling_block: false, holding_scaffolding: false, noclip: None };
+    if !no_collision(w, &ctx, &bb) { return None; }
+    if crate::in_tag!(w.get(q), "invalid_spawn_inside") || crate::in_tag!(w.get(q.above()), "invalid_spawn_inside") { return None; }
+    Some(pos)
 }

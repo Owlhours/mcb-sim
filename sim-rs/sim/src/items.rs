@@ -69,6 +69,27 @@ pub fn drops() -> &'static Drops {
     })
 }
 
+/// The loot of a block state whatever the tool (data/drops.tsv lists it also for the states that need a tool)
+pub fn drops_any(state: u16) -> &'static [(u16, u8)] {
+    static D: std::sync::OnceLock<Vec<Vec<(u16, u8)>>> = std::sync::OnceLock::new();
+    &D.get_or_init(|| {
+        let tb = t();
+        let path = format!("{}/drops.tsv", crate::paths::data());
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let mut items = vec![Vec::new(); tb.n];
+        for l in text.lines().skip(1) {
+            let f: Vec<&str> = l.split('\t').collect();
+            let id: usize = f[0].parse().unwrap();
+            if id >= tb.n { continue; }
+            for e in f[2].split(',').filter(|e| !e.is_empty()) {
+                let (name, n) = e.split_once(':').unwrap();
+                if let Some(&it) = tb.item_by_name.get(name) { items[id].push((it, n.parse().unwrap())); }
+            }
+        }
+        items
+    })[state as usize]
+}
+
 impl World {
     /// Block.popResource with MCB_DETRAND (DetRandHook's random for the offsets and the item's first motion).
     pub fn pop_resource(&mut self, q: P, item: u16, count: u8) {

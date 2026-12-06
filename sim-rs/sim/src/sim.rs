@@ -207,7 +207,9 @@ impl Sim {
         let mut instantly = false;
         if self.attack_click { instantly = self.start_attack(); }
         if self.use_click { self.start_use_item(); }
-        if self.use_held && self.right_click_delay == 0 { self.start_use_item(); }
+        if self.use_held && self.right_click_delay == 0 && !self.using_item() { self.start_use_item(); }
+        // (survival) BotClient: with item use allowed, letting go of use releases the item (RELEASE_USE_ITEM)
+        if self.pl.allow_item_use && !self.use_held && self.using_item() && !self.pl.died { self.pl.stop_using_item(); }
         self.continue_attack(!instantly && self.attack_held);
     }
 
@@ -229,6 +231,12 @@ impl Sim {
         if self.is_destroying { return; }
         self.right_click_delay = 4;
         if let Some(h) = self.hit { self.env.note_action(); self.handle_use_item_on(h); }
+        else if self.pl.allow_item_use && self.pl.held().count > 0 {
+            // (survival) BotClient.startUseItem's item branch: ServerboundUseItemPacket -> handleUseItem (ignored after
+            // the death) -> ServerPlayerGameMode.useItem
+            self.env.note_action();
+            if !self.pl.died { self.pl.use_held_item(); }
+        }
     }
 
     fn within_range(&self, q: P, buffer: f64) -> bool {
@@ -268,6 +276,7 @@ impl Sim {
             }
             if who.consumed { self.pl.consume_held(); }
             if let Some((mp, n)) = self.w.opened_menu.take() { self.open_menu(mp, n as usize); }
+            if let Some(head) = self.w.bed_click.take() { self.pl.start_sleep_in_bed(&mut self.w, head); }
             if done || r == Use::Fail { return; }
         }
         if !have { return; }
@@ -321,7 +330,7 @@ impl Sim {
 
     fn continue_attack(&mut self, down: bool) {
         if !down { self.miss_time = 0; }
-        if self.miss_time > 0 { return; }
+        if self.miss_time > 0 || self.using_item() { return; }
         if down {
             if let Some(h) = self.hit {
                 if self.w.get(h.pos) != 0 { self.continue_destroy_block(h.pos, h.face); }
@@ -338,13 +347,18 @@ impl Sim {
         q == self.destroy_pos && h == d
     }
 
-    /// BlockState.getDestroyProgress for the bare-handed player
-    fn destroy_progress_of(&self, s: S) -> f32 {
+    /// BlockState.getDestroyProgress for the player with what it holds (Block.getDestroyProgress,
+    /// Player.getDestroySpeed / hasCorrectToolForDrops; the depot env's hand never holds a tool)
+    pub fn destroy_progress_of(&self, s: S) -> f32 {
         let tb = t();
         let hard = tb.destroy_time[s as usize];
         if hard == -1.0 { return 0.0; }
-        let modifier = if tb.requires_tool[s as usize] { 100 } else { 30 };
-        let mut speed = 1.0f32;
+        let held = self.pl.held();
+        let modifier = if crate::rules::survival::has_correct_tool(held, s) { 30 } else { 100 };
+        let mut speed = crate::rules::survival::tool_speed(crate::rules::survival::held_tool(held), s);
+        if speed > 1.0 { speed += self.pl.mining_eff; }
+        // submerged_mining_speed 0.2, x5 with the kit helmet's aqua affinity
+        if self.w.survival && !crate::rules::survival::is_kit_helmet(self.pl.armor[crate::rules::survival::HEAD]) && self.pl.eye_in_water(&self.w) { speed *= 0.2f32; }
         if !self.pl.on_ground { speed /= 5.0; }
         speed / hard / modifier as f32
     }
@@ -456,8 +470,12 @@ impl Sim {
         vib::emit_at(&self.w, vib::Ev::BlockDestroy, q, vib::Ctx::of(self.pl.shift_key_down, st));
         let changed = self.w.remove_block(q, false);
         if changed { rules::destroyed(&mut self.w, q, st); }
-        // Block.playerDestroy (only with the right tool for drops; the hand never holds a tool)
-        if changed && !t().requires_tool[st as usize] { self.pl.cause_food_exhaustion(0.005); self.w.drop_block(q, st); }
+        // Block.playerDestroy (only with the right tool for drops): exhaustion, then the drops for the tool held
+        let held = self.pl.held();
+        if changed && crate::rules::survival::has_correct_tool(held, st) {
+            self.pl.cause_food_exhaustion(0.005);
+            if crate::rules::survival::held_tool(held) == crate::rules::survival::Tool::None { self.w.drop_block(q, st); } else { self.w.drop_block_with(q, st, held); }
+        }
         true
     }
 
@@ -649,8 +667,11 @@ impl Sim {
 
     fn server_tick_body(&mut self, player_ticks: bool) {
         self.refresh_entities();
+        if self.w.survival { self.survival_level_tick(); }
         self.w.game_time += 1;
         self.w.run_scheduled();
+        // (survival) ServerChunkCache.tickChunks: the random ticks, before the changes are broadcast
+        if self.w.survival { self.w.random_ticks(); }
         // ServerChunkCache.broadcastChangedChunks
         for q in self.w.take_changes() { self.add_change(q); }
         self.w.run_block_events();
@@ -722,6 +743,24 @@ impl Sim {
         self.w.falling.retain(|f| !f.removed);
     }
 
+    /// (survival) The clock (ServerClockManager.tick: assumed before the level's tick), then ServerLevel.tick up to
+    /// the block ticks: the weather cycle, the night skipped when the sleeper has slept long enough (the clock to the
+    /// next wake-up marker, time 0 of the next day; everyone woken; rain and thunder reset), the sky brightness.
+    fn survival_level_tick(&mut self) {
+        self.w.day_ticks += 1;
+        self.w.advance_weather();
+        // SleepStatus.areEnoughSleeping / areEnoughDeepSleeping (one player; MCB_SURV_NOSKIP: percentage 101, never)
+        let skip = std::env::var_os("MCB_SURV_NOSKIP").is_none();
+        if skip && self.pl.sleeping && self.pl.sleep_counter >= 100 && !self.pl.removed {
+            let t0 = self.w.day_ticks;
+            let d = 0 - t0.rem_euclid(24000);
+            self.w.day_ticks = t0 + if d > 0 { d } else { 24000 + d };
+            self.pl.stop_sleep_in_bed(&mut self.w, false);
+            if self.w.is_raining() { self.w.reset_weather_cycle(); }
+        }
+        self.w.update_sky_brightness();
+    }
+
     // ------------------------------------------------------------------ administrator actions
     // ------------------------------------------------------------------ (survival) Client methods (core/src/mcb/game/Client.java)
     /// food level 0..20
@@ -730,7 +769,7 @@ impl Sim {
     pub fn dead(&self) -> bool { self.pl.health <= 0.0 || self.pl.died }
     /// the overworld's time of day, 0..23999 (6000 where time does not pass)
     pub fn day_time(&self) -> i64 { if self.w.survival { self.w.day_ticks.rem_euclid(24000) } else { 6000 } }
-    pub fn thunder(&self) -> bool { self.w.survival && self.w.thundering }
+    pub fn thunder(&self) -> bool { self.w.survival && self.w.is_thundering() }
     /// the player is asleep in a bed
     pub fn sleeping(&self) -> bool { self.pl.sleeping }
     /// the player is using an item (eating)

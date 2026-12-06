@@ -1740,10 +1740,13 @@ pub fn use_without_item(w: &mut World, s: S, pos: P, face: Dir, hit: [f64; 3], w
         }
         BedBlock => {
             // overworld (no explosion); at noon startSleepInBed fails with "you can only sleep at night"
+            let mut hp = pos;
             if get(s, P_PART) != Some(V_HEAD) {
-                let hp = pos.rel(facing(s));
+                hp = pos.rel(facing(s));
                 if !same_block(w.get(hp), s) { return Use::Consume; }
             }
+            // (survival) an occupied bed only says so; else Player.startSleepInBed (the Sim does it: it has the player)
+            if w.survival && !is_true(w.get(hp), P_OCCUPIED) { w.bed_click = Some(hp); }
             Use::Consume
         }
         RespawnAnchorBlock => {

@@ -482,6 +482,39 @@ pub fn run(_site: SurvSite, _target: &crate::build::Target, _tick_limit: i64, _v
     (crate::build::Outcome::default(), SurvCols::default(), oracle)
 }
 
+/// SurvivalRun's world start after the hut (before `env.join`): the clock at MCB_SURV_TIME (default 1000), the
+/// weather clear for SplittableRandom(wseed * 31 + seed).nextInt(12000, 180000) ticks (no rain, no thunder), block
+/// drops on, the sky brightness. `seed` = MCB_SEED.
+pub fn start_world(w: &mut World, wseed: i64, seed: i64) {
+    w.survival = true;
+    w.drops_on = true;
+    w.day_ticks = std::env::var("MCB_SURV_TIME").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1000);
+    let mut wr = crate::rules::survival::SplittableRandom::new(wseed.wrapping_mul(31).wrapping_add(seed));
+    w.raining = false; w.thundering = false; w.rain_time = 0; w.thunder_time = 0;
+    w.clear_weather_time = wr.next_int_range(12000, 180000);
+    w.rain_level = 0.0; w.thunder_level = 0.0;
+    w.update_sky_brightness();
+}
+
+/// DetRand.reset(env, client, salt) for what the sim models (salt = MCB_SEED ^ wseed): the level random (here: the
+/// weather draws), Level.randValue (random-tick positions), the player's random, DetRandHook's drop random.
+pub fn detrand_reset(sim: &mut crate::sim::Sim, salt: i64) {
+    sim.w.level_rng = crate::items::LegacyRandom::new(0x5DEECE66Di64 ^ salt);
+    sim.w.rand_value = (0x2F6B1C3Di64 ^ salt ^ ((salt as u64) >> 32) as i64) as i32;
+    sim.pl.rng = crate::items::LegacyRandom::new(0x2545F4914F6CDD1Du64 as i64 ^ salt);
+    sim.w.drop_rng = crate::items::LegacyRandom::new(0x9E3779B97F4A7C15u64 as i64 ^ salt);
+}
+
+/// SurvivalRun.giveKit: the armour worn, the tools (pickaxe, axe, shovel, hoe, shears, sword) from slot 35
+/// down, then 64 golden carrots and 32 steak.
+pub fn give_kit(pl: &mut crate::player::Player) {
+    for (k, name) in KIT_ARMOR.iter().enumerate() { pl.armor[k] = Stack { item: item(name), count: 1 }; }
+    let mut slot = 35usize;
+    for name in KIT_TOOLS { pl.inv[slot] = Stack { item: item(name), count: 1 }; slot -= 1; }
+    pl.inv[slot] = Stack { item: item("golden_carrot"), count: 64 }; slot -= 1;
+    pl.inv[slot] = Stack { item: item("cooked_beef"), count: 32 };
+}
+
 /// `mcsim survsite [--terrain DIR] <java-rows.tsv>...`: for every Java survival row whose terrain snapshot is in DIR
 /// (default $MCB_SURV_TERRAIN or /work/terrain), loads the site (`SurvSite::load`) and compares the setup columns
 /// (site_x site_z floor_y relief holes terrain_in_box tree_in_box water_in_box hut_chests hut_side) with the row.

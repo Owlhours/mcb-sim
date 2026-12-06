@@ -15,6 +15,7 @@ use crate::world::World;
 pub mod basic;
 pub mod place;
 pub mod redstone;
+pub mod survival;
 pub mod vibrations;
 
 /// A use-item-on-block click as the placement code sees it (BlockPlaceContext / UseOnContext).
