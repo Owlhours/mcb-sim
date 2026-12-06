@@ -33,6 +33,38 @@ pub struct Grid {
     /// place to stand" (`SCAN_ON`) - the cells a step-off scan of the route search passes without doing anything.
     /// Set where the stand cache is filled, cleared where `put_p` resets it; lets the scan jump a run of them at once.
     pub scan: Vec<std::cell::Cell<u64>>,
+    /// Java `Grid.outside` (the client sites; None in the depot): what lies outside the grid is the real world, read
+    /// live (see `Outside`). The padding of `pc` mirrors it (`set_outside`, `outside_changed`).
+    pub outside: Option<Box<Outside>>,
+}
+
+/// Java `Grid.Outside` as the survival env sets it up (SurvivalRun: `grid.outside`): a cell outside the grid is read from
+/// the world - unloaded columns (outside the world's box sideways, or below it) read as stone, air as 0. The cells are
+/// read live through a pointer to the world's cell array (`World::cells` is never reallocated; the pointer is set
+/// again by `Bot::body_tick` every tick and by whoever replaces the array), as Java reads the live level; Java's
+/// OUTSIDE_CACHE (one read per cell between two ticks) gives the same answers, since nothing changes in between.
+pub struct Outside {
+    pub cells: *const u16,
+    pub len: usize,
+    pub x0: i32, pub y0: i32, pub z0: i32, pub nx: i32, pub ny: i32, pub nz: i32,
+    pub stone: u16,
+}
+impl Outside {
+    pub fn of_world(w: &crate::world::World) -> Outside {
+        Outside { cells: w.cells.as_ptr(), len: w.cells.len(), x0: w.x0, y0: w.y0, z0: w.z0, nx: w.nx, ny: w.ny, nz: w.nz, stone: t().default_of("stone") }
+    }
+    /// Points at the world's cell array again (same box).
+    #[inline]
+    pub fn repoint(&mut self, w: &crate::world::World) { self.cells = w.cells.as_ptr(); self.len = w.cells.len(); }
+    #[inline]
+    pub fn get(&self, x: i32, y: i32, z: i32) -> u16 {
+        if x < self.x0 || x >= self.x0 + self.nx || z < self.z0 || z >= self.z0 + self.nz || y < self.y0 { return self.stone; }
+        if y >= self.y0 + self.ny { return 0; }
+        let i = (((y - self.y0) as usize * self.nz as usize) + (z - self.z0) as usize) * self.nx as usize + (x - self.x0) as usize;
+        debug_assert!(i < self.len);
+        let s = unsafe { *self.cells.add(i) };
+        if t().air[s as usize] { 0 } else { s }
+    }
 }
 /// (the stand cache holds -1, N_PASS, no rung)
 pub const SCAN_MASK: u32 = 0xff | N_PASS | 3 << N_RUNG_SHIFT;
@@ -101,7 +133,7 @@ fn nav_bits() -> &'static Vec<u32> {
         let tb = t();
         (0..tb.n).map(|s| {
             let mut b = 0u32;
-            if tb.walk_through[s] { b |= N_PASS; }
+            if crate::bot::surv::wt()[s] { b |= N_PASS; }
             if s == 0 { b |= N_AIR; }
             if tb.scaffolding[s] { b |= N_TOWER; }
             if tb.out_full[s] { b |= N_OUT_FULL; }
@@ -168,8 +200,8 @@ fn stand_info() -> &'static Vec<u32> {
         let haz = crate::rev::rev().x_haz;
         (0..tb.n).map(|s| {
             let (ct, at) = tops(s);
-            (tb.walk_through[s] as u32) | ((ct as u32 & 31) << 1) | ((at as u32 & 31) << 6) | (((tb.any_bottom[s] as i32 + 8) as u32 & 31) << 11) | (((tb.col_bottom[s] == 0) as u32) << 16)
-                | (((haz && hazard(s as u16)) as u32) << 17)
+            (crate::bot::surv::wt()[s] as u32) | ((ct as u32 & 31) << 1) | ((at as u32 & 31) << 6) | (((tb.any_bottom[s] as i32 + 8) as u32 & 31) << 11) | (((tb.col_bottom[s] == 0) as u32) << 16)
+                | (((haz && crate::bot::surv::haz(s as u16)) as u32) << 17)
                 // (candidate `walkway`) a piece of scaffolding that hangs on its neighbours: its bottom is a thin floor
                 // to whoever comes in from the side or from above
                 | (((tb.scaffolding[s] && val(s as u16, crate::props::P_DISTANCE) != 0 && is_true(s as u16, crate::props::P_BOTTOM)) as u32) << 18)
@@ -182,8 +214,18 @@ impl Grid {
     pub fn new(ox: i32, oy: i32, oz: i32, sx: i32, sy: i32, sz: i32, target: &[u16], margin_x: i32, margin_north: i32, margin_south: i32, margin_top: i32, ground_state: u16) -> Grid {
         let (x0, z0, y0) = (ox - margin_x, oz - margin_north, oy - 1);
         let (nx, nz, ny) = (sx + 2 * margin_x, sz + margin_north + margin_south, sy + 1 + margin_top);
+        Grid::with_bounds(ox, oy, oz, sx, sy, sz, target, x0, y0, z0, nx, nz, ny, ground_state, true)
+    }
+
+    /// (survival env) Java `Grid(ox, oy, oz, sx, sy, sz, target, x0, y0, z0, nx, nz, ny, groundState, flatGround)`: a grid
+    /// with explicit bounds (x0 .. x0+nx-1, y0 .. y0+ny-1, z0 .. z0+nz-1, y0 <= oy - 1) that must hold the target box;
+    /// `flat_ground` fills the bottom layer with ground (the headless runs); without it the caller fills `cur` (with
+    /// `put`) and sets `outside`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_bounds(ox: i32, oy: i32, oz: i32, sx: i32, sy: i32, sz: i32, target: &[u16], x0: i32, y0: i32, z0: i32, nx: i32, nz: i32, ny: i32, ground_state: u16, flat_ground: bool) -> Grid {
+        assert!(!(ox < x0 || oz < z0 || ox + sx > x0 + nx || oz + sz > z0 + nz || y0 > oy - 1 || oy + sy > y0 + ny), "grid does not hold the box");
         let vol = nx as usize * ny as usize * nz as usize;
-        let mut g = Grid { x0, y0, z0, nx, ny, nz, ox, oy, oz, sx, sy, sz, cur: huge_vec(vol, 0), tgt: huge_vec(vol, 0), ground_state, hang_floor: false, pc: Vec::new(), version: 0, dry: Default::default(), scan: Vec::new(), bx: 0, bz: 0, pk_ok: false, pys: 1, pzs: ny as usize + 5, pxs: (ny as usize + 5) * (nz as usize + 2) };
+        let mut g = Grid { x0, y0, z0, nx, ny, nz, ox, oy, oz, sx, sy, sz, cur: huge_vec(vol, 0), tgt: huge_vec(vol, 0), ground_state, hang_floor: false, pc: Vec::new(), version: 0, dry: Default::default(), scan: Vec::new(), bx: 0, bz: 0, pk_ok: false, pys: 1, pzs: ny as usize + 5, pxs: (ny as usize + 5) * (nz as usize + 2), outside: None };
         let pvol = g.pxs * (nx as usize + 2);
         let bits = |n: i32| 32 - ((n - 1).max(1) as u32).leading_zeros();
         g.bx = bits(nx); g.bz = bits(nz);
@@ -195,11 +237,11 @@ impl Grid {
         // below the grid everything is ground (two padding rows), and so is the grid's own bottom layer
         let mut c = 0;
         while c < pvol { g.pc[c] = mk(nb[ground_state as usize]); g.pc[c + 1] = mk(nb[ground_state as usize]); c += g.pzs; }
-        for z in 0..nz { for x in 0..nx { let pi = g.pidx(x0 + x, y0, z0 + z); g.pc[pi] = mk(nb[ground_state as usize]); } }
+        if flat_ground { for z in 0..nz { for x in 0..nx { let pi = g.pidx(x0 + x, y0, z0 + z); g.pc[pi] = mk(nb[ground_state as usize]); } } }
         for x in -1..=nx { for z in -1..=nz { for y in -2..ny + 3 {
             if !g.inside(x0 + x, y0 + y, z0 + z) { let c = &g.pc[g.pidx(x0 + x, y0 + y, z0 + z)].nav; c.set(c.get() | N_OUT); }
         } } }
-        for i in 0..(nx * nz) as usize { g.cur[i] = ground_state; }
+        if flat_ground { for i in 0..(nx * nz) as usize { g.cur[i] = ground_state; } }
         for y in 0..sy { for z in 0..sz {
             let src = ((y * sz + z) * sx) as usize;
             let dst = g.idx(ox, oy + y, oz + z);
@@ -222,9 +264,54 @@ impl Grid {
     pub fn y_of(&self, i: usize) -> i32 { self.y0 + (i as i32) / (self.nx * self.nz) }
     #[inline]
     pub fn get(&self, x: i32, y: i32, z: i32) -> u16 {
-        if y < self.y0 { return self.ground_state; }
-        if !self.inside(x, y, z) { return 0; }
+        if !self.inside(x, y, z) {
+            if let Some(o) = &self.outside { return o.get(x, y, z); }
+            return if y < self.y0 { self.ground_state } else { 0 };
+        }
         self.cur[self.idx(x, y, z)]
+    }
+
+    /// Sets `outside` (Java `grid.outside = ...`) and mirrors it into the padding of `pc`; every cached `stand16` is
+    /// forgotten.
+    pub fn set_outside(&mut self, o: Outside) {
+        self.outside = Some(Box::new(o));
+        self.refresh_padding();
+    }
+    /// The padding of `pc` read again from `outside` (after a reset of the world, say).
+    pub fn refresh_padding(&mut self) {
+        let nb = nav_bits();
+        let (x0, y0, z0, nx, ny, nz) = (self.x0, self.y0, self.z0, self.nx, self.ny, self.nz);
+        for x in -1..=nx { for z in -1..=nz { for y in -2..ny + 3 {
+            let (wx, wy, wz) = (x0 + x, y0 + y, z0 + z);
+            if self.inside(wx, wy, wz) { continue; }
+            let v = self.get(wx, wy, wz);
+            let pi = self.pidx(wx, wy, wz);
+            self.pc[pi].nav.set(N_OUT | nb[v as usize] | UNKNOWN_BITS);
+        } } }
+        for c in self.pc.iter() { let n = &c.nav; n.set((n.get() & !0xff) | UNKNOWN_BITS); }
+        for w in self.scan.iter() { w.set(0); }
+        for p in self.dry.pockets.iter_mut() { p.live = false; }
+        self.dry.nlive = 0;
+        self.version ^= 0x9e37_79b9_7f4a_7c15;
+    }
+    /// A cell outside the grid changed in the world (the client was told): its mirror in the padding of `pc`, if it
+    /// has one, is updated, and the stand cache of the cells that read it forgotten. (The mirror follows the changes
+    /// the client is told of; `get` reads the world live - they differ only for a change made after the server
+    /// broadcast its changes in a tick, until the next tick.)
+    pub fn outside_changed(&mut self, x: i32, y: i32, z: i32) {
+        if self.outside.is_none() || self.inside(x, y, z) { return; }
+        if x < self.x0 - 1 || x > self.x0 + self.nx || z < self.z0 - 1 || z > self.z0 + self.nz || y < self.y0 - 2 || y >= self.y0 + self.ny + 3 { return; }
+        let v = self.get(x, y, z);
+        let pi = self.pidx(x, y, z);
+        let old = self.pc[pi].nav.get();
+        let new = N_OUT | nav_bits()[v as usize] | UNKNOWN_BITS;
+        if (old & !0xff) == (new & !0xff) { return; }
+        self.version ^= cell_hash(self.cur.len() + pi, (old >> 8) as u16) ^ cell_hash(self.cur.len() + pi, (new >> 8) as u16);
+        self.pc[pi].nav.set(new);
+        for q in [pi.wrapping_sub(1), pi.wrapping_sub(2), pi + 1] { if q < self.pc.len() { let c = &self.pc[q].nav; c.set((c.get() & !0xff) | UNKNOWN_BITS); } }
+        for q in [pi.wrapping_sub(2), pi.wrapping_sub(1), pi, pi + 1] { if q < self.pc.len() { let w = &self.scan[q >> 6]; w.set(w.get() & !(1 << (q & 63))); } }
+        for p in self.dry.pockets.iter_mut() { p.live = false; }
+        self.dry.nlive = 0;
     }
     pub fn target(&self, x: i32, y: i32, z: i32) -> u16 { if self.inside(x, y, z) { self.tgt[self.idx(x, y, z)] } else { 0 } }
     pub fn set(&mut self, x: i32, y: i32, z: i32, state: u16) {
@@ -446,7 +533,7 @@ impl Grid {
         h
     }
     #[inline]
-    pub fn passable(&self, x: i32, y: i32, z: i32) -> bool { t().walk_through[self.get(x, y, z) as usize] }
+    pub fn passable(&self, x: i32, y: i32, z: i32) -> bool { crate::bot::surv::wt()[self.get(x, y, z) as usize] }
     pub fn rung(&self, x: i32, y: i32, z: i32) -> i32 {
         let tb = t();
         let s = self.get(x, y, z) as usize;
@@ -458,7 +545,7 @@ impl Grid {
     pub fn hang(&self, x: i32, y: i32, z: i32) -> bool {
         if self.rung(x, y, z) == 0 { return false; }
         let s1 = self.get(x, y + 1, z) as usize;
-        t().walk_through[s1] || t().rung[s1] != 0
+        crate::bot::surv::wt()[s1] || t().rung[s1] != 0
     }
     #[inline]
     pub fn is_tower(&self, x: i32, y: i32, z: i32) -> bool { t().scaffolding[self.get(x, y, z) as usize] }

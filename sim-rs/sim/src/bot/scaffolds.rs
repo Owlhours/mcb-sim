@@ -8,7 +8,7 @@ impl Bot {
     /// Before a block goes in: scaffolding columns near it that would be left in a closed-off pocket are taken down
     /// first. True if the bot went to do that.
     pub fn rescue_towers(&mut self, x: i32, y: i32, z: i32, tg: u16) -> bool {
-        if t().walk_through[tg as usize] || self.cleaning || self.rescuing || !self.g.in_box(x, y, z) { return false; }
+        if crate::bot::surv::wt()[tg as usize] || self.cleaning || self.rescuing || !self.g.in_box(x, y, z) { return false; }
         let mut found: i32 = -1;
         let i = self.g.idx(x, y, z);
         let old = self.g.cur[i];

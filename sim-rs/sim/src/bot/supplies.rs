@@ -321,7 +321,7 @@ impl Bot {
                     if st.count == 0 { continue; }
                     let found = self.stock.iter().position(|s| s.chest_x == first.chest_x && s.chest_y == first.chest_y && s.chest_z == first.chest_z && s.slot == slot);
                     match found {
-                        None => self.stock.push(Stock { item: st.item, count: st.count as i32, chest_x: first.chest_x, chest_y: first.chest_y, chest_z: first.chest_z, slot }),
+                        None => { let mut ns = Stock::depot(st.item, st.count as i32, first.chest_x, first.chest_y, first.chest_z, slot); ns.set_access(&first); self.stock.push(ns) }
                         Some(f) => { self.stock[f].item = st.item; self.stock[f].count = st.count as i32; }
                     }
                 }

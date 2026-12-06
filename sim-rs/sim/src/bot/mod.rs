@@ -5,6 +5,9 @@
 #![allow(dead_code, clippy::too_many_arguments)]
 pub mod body;
 pub mod builder;
+pub mod client;
+pub mod rules;
+pub mod surv;
 pub mod cover;
 pub mod dry;
 pub mod facediag;

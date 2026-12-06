@@ -452,7 +452,7 @@ pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, or
             while s < per_chest && si < stacks.len() {
                 let st = stacks[si];
                 if s < 27 { bw[s] = st; } else { be[s - 27] = st; }
-                stock.push(Stock { item: st.item, count: st.count as i32, chest_x: cx, chest_y: cy, chest_z: cz, slot: s });
+                stock.push(Stock::depot(st.item, st.count as i32, cx, cy, cz, s));
                 s += 1; si += 1;
             }
             w.containers.insert(west, bw);

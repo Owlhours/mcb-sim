@@ -40,7 +40,7 @@ impl Bot {
             let tg = self.g.tgt[i];
             let sp = self.spec(tg);
             if !sp.placeable || self.count(sp.item) == 0 || !self.eligible(x, z) { continue; }
-            if tb.gravity[tg as usize] { let b = self.g.get(x, y - 1, z) as usize; if b == 0 || tb.walk_through[b] || tb.replaceable[b] { continue; } }
+            if tb.gravity[tg as usize] { let b = self.g.get(x, y - 1, z) as usize; if b == 0 || crate::bot::surv::wt()[b] || tb.replaceable[b] { continue; } }
             if self.blocked.contains(i as i32) && self.blocked.get(i as i32) == self.surroundings(i) { continue; }
             if self.scaffold_in_column[self.col(x, z)] != 0 && self.loose_below(x, y, z) { continue; }
             if self.find_click(x, y, z, sp.first, sp.table.as_ref().map(|v| v.as_slice()), ex, ey, ez, false, 63) { n += 1; if n >= cap { break 'all; } }

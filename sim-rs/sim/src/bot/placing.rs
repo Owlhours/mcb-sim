@@ -188,7 +188,7 @@ impl Bot {
         let tb = t();
         if sp.multi || sp.chest || sp.content != 0 || tb.full_cube[sp.first as usize] { return false; }
         if self.g.stand16(x, y, z) < 0 { return false; }
-        if tb.walk_through[sp.first as usize] { return true; }
+        if crate::bot::surv::wt()[sp.first as usize] { return true; }
         let b = &tb.out_boxes_f32[sp.first as usize];
         let mut k = 0;
         while k < b.len() {
@@ -576,7 +576,7 @@ impl Bot {
     pub fn adjust(&mut self, x: i32, y: i32, z: i32, tg: u16) {
         let tb = t();
         if kind_of(tg) == Kind::ChestBlock { return; }
-        if self.body_in(x, y, z) && !tb.walk_through[tg as usize] { return; }
+        if self.body_in(x, y, z) && !crate::bot::surv::wt()[tg as usize] { return; }
         let was_sneak = self.c.sneaking();
         if was_sneak { self.c.release_keys(); self.tick(); self.tick(); }
         for _ in 0..26 {

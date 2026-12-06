@@ -259,14 +259,14 @@ impl Bot {
     /// that no chain of open cells leads to.
     fn open_depth(&self) -> Vec<u32> {
         let g = &self.g;
-        let tb = t();
+        let _tb = t();
         let n = (g.nx * g.ny * g.nz) as usize;
         let mut depth = vec![u32::MAX; n];
         let mut queue: std::collections::VecDeque<usize> = Default::default();
         for y in g.y0..g.y0 + g.ny { for z in g.z0..g.z0 + g.nz { for x in g.x0..g.x0 + g.nx {
             if !(x == g.x0 || x == g.x0 + g.nx - 1 || z == g.z0 || z == g.z0 + g.nz - 1 || y == g.y0 + g.ny - 1) { continue; }
             let i = g.idx(x, y, z);
-            if tb.walk_through[g.cur[i] as usize] { depth[i] = 0; queue.push_back(i); }
+            if crate::bot::surv::wt()[g.cur[i] as usize] { depth[i] = 0; queue.push_back(i); }
         } } }
         while let Some(i) = queue.pop_front() {
             let (x, y, z) = (g.x_of(i), g.y_of(i), g.z_of(i));
@@ -274,7 +274,7 @@ impl Bot {
                 let (nx, ny, nz) = (x + DX[d], y + DY[d], z + DZ[d]);
                 if !g.inside(nx, ny, nz) { continue; }
                 let j = g.idx(nx, ny, nz);
-                if depth[j] != u32::MAX || !tb.walk_through[g.cur[j] as usize] { continue; }
+                if depth[j] != u32::MAX || !crate::bot::surv::wt()[g.cur[j] as usize] { continue; }
                 depth[j] = depth[i] + 1;
                 queue.push_back(j);
             }
@@ -1300,7 +1300,7 @@ impl Bot {
             let below = self.g.get(x, y - 1, z) as usize;
             // (candidate `gravfree`, E's oracle study: the game holds a falling block on anything that is not air, fire, a
             // fluid or replaceable - `FallingBlock.isFree` - so a walk-through block such as string or a rail holds it too)
-            if below == 0 || (tb.walk_through[below] && !(crate::cand::on("gravfree") && crate::ckpt::armed(self.ticks))) || tb.replaceable[below] || (self.g.inside(x, y - 1, z) && self.scaffold.contains(self.g.idx(x, y - 1, z) as i32)) { self.defer_why = "gravity block without support"; return DEFER; }
+            if below == 0 || (crate::bot::surv::wt()[below] && !(crate::cand::on("gravfree") && crate::ckpt::armed(self.ticks))) || tb.replaceable[below] || (self.g.inside(x, y - 1, z) && self.scaffold.contains(self.g.idx(x, y - 1, z) as i32)) { self.defer_why = "gravity block without support"; return DEFER; }
         }
         // GATE_PLACE (q3c): an open fence gate goes in already facing the target's way
         let gate_cell = crate::sw::sw().gate_place && super::mi::fence_gate(tg) && !tb.closed_gate[tg as usize] && super::mi::gate_dir(tg) >= 0 && !self.mi.gate_loose.contains(&(i as i32));

@@ -90,6 +90,25 @@ pub struct Sw {
     pub attach_first: bool, pub attach_pen: i32, pub attach_minh: i32, pub attach_per: i32,
     /// Supplies.RESTOCK_GUARD (MCB_NO_RESTOCKGUARD)
     pub restock_guard: bool,
+    /// Scaffolds.HANG_GUARD (MCB_HANGGUARD; on from m0): client sites only (fall-limited searches, `Nav::hang_deep`, `hangs_near`)
+    pub hang_guard: bool,
+    // ---- survival round 1 (7255be7, revision `surv`): all off unless set
+    /// Builder.STRAY_BOX (MCB_STRAYBOX): only blocks inside the build box can become strays (reconcile)
+    pub stray_box: bool,
+    /// Builder.EAT (MCB_EAT), Builder.SLEEP (MCB_SLEEP)
+    pub eat: bool,
+    pub sleep: bool,
+    /// Body.TOOLS (MCB_TOOLS); SurvivalRun.TOOLS (the clearable rule)
+    pub tools: bool,
+    /// Grid.LAVA_MARGIN / BlockFacts.LAVA_GUARD (MCB_LAVAGUARD); BlockFacts.SNOW_GUARD (MCB_SNOWGUARD)
+    pub lava_guard: bool,
+    pub snow_guard: bool,
+    /// Builder.CLEAR_STOCK (MCB_CLEARSTOCK)
+    pub clear_stock: bool,
+    /// Grid.SWIM (MCB_SWIM)
+    pub swim: bool,
+    /// SurvivalRun.FLOOD_GUARD (MCB_FLOODGUARD; the runner's clearable rule)
+    pub flood_guard: bool,
 }
 
 fn var(name: &str) -> Option<String> { std::env::var(name).ok() }
@@ -174,6 +193,16 @@ fn make(stage: u8) -> Sw {
         attach_minh: if stage >= 4 { e("MCB_ATTACH_MINH").and_then(|v| v.parse().ok()).unwrap_or(0) } else { 0 },
         attach_per: if stage >= 4 { e("MCB_ATTACH_PER").and_then(|v| v.parse().ok()).unwrap_or(0) } else { 0 },
         restock_guard: stage >= 4 && off("MCB_NO_RESTOCKGUARD"),
+        hang_guard: stage >= 4 && e("MCB_HANGGUARD").is_some(),
+        stray_box: stage >= 6 && e("MCB_STRAYBOX").is_some(),
+        eat: stage >= 6 && e("MCB_EAT").is_some(),
+        sleep: stage >= 6 && e("MCB_SLEEP").is_some(),
+        tools: stage >= 6 && e("MCB_TOOLS").is_some(),
+        lava_guard: stage >= 6 && e("MCB_LAVAGUARD").is_some(),
+        snow_guard: stage >= 6 && e("MCB_SNOWGUARD").is_some(),
+        clear_stock: stage >= 6 && e("MCB_CLEARSTOCK").is_some(),
+        swim: stage >= 6 && e("MCB_SWIM").is_some(),
+        flood_guard: stage >= 6 && e("MCB_FLOODGUARD").is_some(),
         anyface: stage >= 3 && e("MCB_ANYFACE").is_some(),
         anynear: stage >= 3 && e("MCB_ANYFACE").is_some() && e("MCB_ANYNEAR").is_some(),
         anylast: stage >= 3 && e("MCB_ANYFACE").is_some() && e("MCB_ANYLAST").is_some(),

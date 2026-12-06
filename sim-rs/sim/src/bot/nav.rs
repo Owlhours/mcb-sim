@@ -43,6 +43,17 @@ pub const C_TOWER: i32 = 13;
 pub const C_GATE: i32 = 14;
 pub const C_ABANDON: i32 = 45;
 pub const C_PIT: i32 = 150;
+/// (survival) SWIM (MCB_SWIM, Grid::swim_cell): a step through water at its surface, into it (from the bank, or a drop
+/// of any height: water breaks a fall) or out of it onto a bank at most one up
+pub const SWIM: u8 = 18;
+pub const C_SWIM: i32 = 14;
+/// No limit on planned drops: the headless runs, where fall damage is off (`Rules::headless`).
+pub const NO_FALL_LIMIT: i32 = 1 << 20;
+/// Nav.landing's kinds
+pub const L_NONE: i32 = 0;
+pub const L_STAND: i32 = 1;
+pub const L_HANG: i32 = 2;
+pub const L_SOLID: i32 = 3;
 
 /// `Nav::front` when it holds nothing (larger than any entry).
 pub const NO_FRONT: i64 = i64::MAX;
@@ -175,6 +186,9 @@ pub struct Nav {
     pub goal_cost: i32,
     pub scaffold_moves: i32,
     pub tower_moves: i32,
+    /// Java `Nav.maxFall16`: the furthest planned drop in sixteenths of a block (`Rules::max_fall16`; `NO_FALL_LIMIT`
+    /// in the depot, where every test against it holds)
+    pub max_fall16: i32,
     tx: i32, ty: i32, tz: i32,
 }
 
@@ -218,7 +232,7 @@ impl Nav {
             kept: Default::default(), k: 0, k_resume: false, k_was_resumed: false, key_here: -1, kept_pc: 0, k_budget: 0, new_expanded: 0,
             mine: false, effort: 1, blocked_edges: FiltSet::default(), nodes: vec![Node::default(); n], epoch: 0, fast: false, epoch16: 0, touch_limit: 0, touched: 0, heap: Vec::with_capacity(1024), front: NO_FRONT,
             scaffold_penalty: 40, tower_penalty: 3, perch_penalty: 0, towers_on: true, extra_effort: 0, expanded: 0, exhausted: false, stop_at: false, reached: -1, total_expanded: 0, searches: 0, search_ns: 0,
-            virtual_stand: false, probe: false, only_found: false, dry_off: false, once: false, once_after: 0, went_once: false, last_budget: 0, goal_any: Vec::new(), goal_xyz: Vec::new(), start_h: -1, path: Vec::new(), mv: Vec::new(), length: 0, goal_cost: 0, scaffold_moves: 0, tower_moves: 0, tx: 0, ty: 0, tz: 0,
+            virtual_stand: false, probe: false, only_found: false, dry_off: false, once: false, once_after: 0, went_once: false, last_budget: 0, goal_any: Vec::new(), goal_xyz: Vec::new(), start_h: -1, path: Vec::new(), mv: Vec::new(), length: 0, goal_cost: 0, scaffold_moves: 0, tower_moves: 0, max_fall16: NO_FALL_LIMIT, tx: 0, ty: 0, tz: 0,
         }
     }
 
@@ -935,6 +949,8 @@ impl Bot {
         let touch_limit = if F && self.nav.touch_limit > 0 && max_expand < self.nav.touch_limit { self.nav.touch_limit } else { i32::MAX };
         let y0 = self.g.y0;
         let oy = self.g.oy;
+        // (Rules.maxFall16: NO_FALL_LIMIT in the depot, where every test against it below holds)
+        let mf = self.nav.max_fall16;
         let mine = self.nav.mine;
         let l = self.g.pys;
         let pd: [isize; 4] = [self.g.pxs as isize, -(self.g.pxs as isize), self.g.pzs as isize, -(self.g.pzs as isize)];
@@ -1042,7 +1058,9 @@ impl Bot {
                 let mut ty = y - 1;
                 let mut pt = p - l;
                 while ty >= y0 {
-                    if self.st::<F>(pt, x, ty, z) >= 0 { self.rx::<F>(fc, ii, pt, x, ty, z, c + C_DROP, DROP); break; }
+                    if (y - ty) * 16 > mf + 16 { break; }
+                    let s16 = self.st::<F>(pt, x, ty, z);
+                    if s16 >= 0 { if (y - ty) * 16 - s16 <= mf { self.rx::<F>(fc, ii, pt, x, ty, z, c + C_DROP, DROP); } break; }
                     if self.cb::<F>(pt, x, ty, z) & N_PASS == 0 { break; }
                     ty -= 1;
                     pt -= l;
@@ -1121,9 +1139,12 @@ impl Bot {
                             let hd = self.st::<F>(pt, nx, ty, nz);
                             if hd >= 0 {
                                 let fall = (y - ty) * 16 + h - hd;
-                                let cc = c + if fall <= 9 { C_WALK } else { C_DROP + (y - ty) / 2 + leave + if hd != 0 { C_PIT } else { 0 } };
-                                self.rx::<F>(fc, ii, pt, nx, ty, nz, cc, if fall <= 9 { WALK } else { DROP });
-                                step_down = fall <= 10;
+                                // (Rules.maxFall16; SLIDE, the other branch in Java, is not ported: refused in sw.rs)
+                                if fall <= mf {
+                                    let cc = c + if fall <= 9 { C_WALK } else { C_DROP + (y - ty) / 2 + leave + if hd != 0 { C_PIT } else { 0 } };
+                                    self.rx::<F>(fc, ii, pt, nx, ty, nz, cc, if fall <= 9 { WALK } else { DROP });
+                                    step_down = fall <= 10;
+                                }
                                 break;
                             }
                             if self.hg::<F>(pt, nx, ty, nz) { self.rx::<F>(fc, ii, pt, nx, ty, nz, c + C_WALK + C_DESCEND * (y - ty), LADDER); break; }
@@ -1182,7 +1203,7 @@ impl Bot {
                     let mut pt = p - 2 * l;
                     while ty >= y0 - 1 {
                         let bl = self.cb::<F>(pt, x, ty, z);
-                        if bl & N_COL16 != 0 { self.rx::<F>(fc, ii, pt + l, x, ty + 1, z, c + C_DROP + tk + C_MINE, MINE); break; }
+                        if bl & N_COL16 != 0 { if (y - ty - 1) * 16 + h <= mf { self.rx::<F>(fc, ii, pt + l, x, ty + 1, z, c + C_DROP + tk + C_MINE, MINE); } break; }
                         if bl & N_COLNZ != 0 { break; }
                         ty -= 1;
                         pt -= l;
@@ -1197,7 +1218,7 @@ impl Bot {
                     let mut pt = p - 2 * l;
                     while ty >= y0 - 1 {
                         let bl = self.cb::<F>(pt, x, ty, z);
-                        if bl & N_COL16 != 0 { self.rx::<F>(fc, ii, pt + l, x, ty + 1, z, c + C_DROP + tk + C_MINE, MINE); break; }
+                        if bl & N_COL16 != 0 { if (y - ty - 1) * 16 + h <= mf { self.rx::<F>(fc, ii, pt + l, x, ty + 1, z, c + C_DROP + tk + C_MINE, MINE); } break; }
                         if bl & N_COLNZ != 0 { break; }
                         ty -= 1;
                         pt -= l;
@@ -1212,7 +1233,7 @@ impl Bot {
                     let mut pt = p - l;
                     while ty >= y0 - 1 {
                         let bl = self.cb::<F>(pt, x, ty, z);
-                        if bl & N_COL16 != 0 { if ty + 1 < y { self.rx::<F>(fc, ii, pt + l, x, ty + 1, z, c + C_DROP + tk + C_MINE, MINE); } break; }
+                        if bl & N_COL16 != 0 { if ty + 1 < y && (y - ty - 1) * 16 + h <= mf { self.rx::<F>(fc, ii, pt + l, x, ty + 1, z, c + C_DROP + tk + C_MINE, MINE); } break; }
                         if bl & N_COLNZ != 0 { break; }
                         ty -= 1;
                         pt -= l;
@@ -1225,6 +1246,8 @@ impl Bot {
                 let mut pt = p - l;
                 while ty >= y0 {
                     if ty < y - 1 && self.cb::<F>(pt, x, ty, z) & N_PASS == 0 { break; }
+                    // (fall damage) no deeper than a drop may be: the bot would not break the block (dangerous_break)
+                    if (y - ty) * 16 > mf { break; }
                     let bl = self.cb::<F>(pt - l, x, ty - 1, z);
                     if bl & N_COL16 != 0 { self.rx::<F>(fc, ii, pt, x, ty, z, c + C_DIG + (y - 1 - ty) / 2, DIG); break; }
                     if bl & N_COLNZ != 0 { break; }
@@ -1237,7 +1260,7 @@ impl Bot {
                 let s_here = !virtual_stand && here & N_TOWER != 0;
                 let head2 = up2 & N_PASS != 0 && !webbed;
                 if s_here && head2 { self.rx::<F>(fc, ii, p + l, x, y + 1, z, c + C_CLIMB, CLIMB); }
-                if !virtual_stand && !dug && below & N_TOWER != 0 && self.st::<F>(p - l, x, y - 1, z) >= 0 { self.rx::<F>(fc, ii, p - l, x, y - 1, z, c + C_DESCEND, DESCEND); }
+                if !virtual_stand && !dug && below & N_TOWER != 0 && self.st::<F>(p - l, x, y - 1, z) >= 0 && !self.hang_deep(x, y - 1, z) { self.rx::<F>(fc, ii, p - l, x, y - 1, z, c + C_DESCEND, DESCEND); }
                 if !s_here && !dug && head2 && here & N_AIR != 0 {
                     // (Java `towerBase`, then `towerOk`)
                     let base = on_tower || below & N_TOWER != 0 || (below & N_STURDY_TOP != 0 && below & N_SCAF == 0);
@@ -1279,6 +1302,31 @@ impl Bot {
         found
     }
 
+    /// Nav.landing (without its footing memo, which is speed only): going down column (x,z) from level ty, the first
+    /// level with a floor to stand on (L_STAND), else a ladder to hang on (L_HANG), else something solid (L_SOLID);
+    /// L_NONE (level y0 - 1) if none. Returns (level << 2) | kind.
+    pub fn landing(&self, x: i32, mut ty: i32, z: i32) -> i32 {
+        while ty >= self.g.y0 {
+            if self.g.stand16(x, ty, z) >= 0 { return (ty << 2) | L_STAND; }
+            if self.g.hang(x, ty, z) { return (ty << 2) | L_HANG; }
+            if !self.g.passable(x, ty, z) { return (ty << 2) | L_SOLID; }
+            ty -= 1;
+        }
+        ((self.g.y0 - 1) << 2) | L_NONE
+    }
+
+    /// Nav.hangDeep (HANGGUARD, fall-limited searches only): no DESCEND into a hanging piece of scaffolding (a walkway
+    /// piece) with more air under it than a capped drop - sneaking, the player has no collision with scaffolding and
+    /// falls through the piece.
+    pub fn hang_deep(&self, x: i32, y: i32, z: i32) -> bool {
+        if !crate::sw::sw().hang_guard || self.nav.max_fall16 == NO_FALL_LIMIT { return false; }
+        let s = self.g.get(x, y, z);
+        if !(t().scaffolding[s as usize] && val(s, crate::props::P_DISTANCE) != 0 && is_true(s, crate::props::P_BOTTOM)) { return false; }
+        let mut d = 0;
+        while self.g.inside(x, y - 1 - d, z) && self.g.passable(x, y - 1 - d, z) && !self.g.is_tower(x, y - 1 - d, z) { d += 1; if d * 16 > self.nav.max_fall16 { return true; } }
+        false
+    }
+
     fn ladder_moves(&mut self, i: i32, x: i32, y: i32, z: i32, c: i32) {
         if self.g.hang(x, y + 1, z) { let k = if self.g.rung(x, y + 1, z) == 3 { C_GATE } else { 0 }; self.relax(i, x, y + 1, z, c + C_CLIMB + k, LADDER); }
         let out = self.g.rung(x, y + 1, z) == 0 && self.g.passable(x, y + 1, z) && self.g.passable(x, y + 2, z);
@@ -1293,7 +1341,8 @@ impl Bot {
         if self.g.rung(x, y - 1, z) != 3 && self.g.hang(x, y - 1, z) { self.relax(i, x, y - 1, z, c + C_DESCEND, LADDER); return; }
         let mut ty = y - 1;
         while ty >= self.g.y0 {
-            if self.g.stand16(x, ty, z) >= 0 { self.relax(i, x, ty, z, c + C_DROP + (y - ty) / 2, LADDER); break; }
+            let s16 = self.g.stand16(x, ty, z);
+            if s16 >= 0 { if (y - ty) * 16 - s16 <= self.nav.max_fall16 { self.relax(i, x, ty, z, c + C_DROP + (y - ty) / 2, LADDER); } break; }
             if self.g.rung(x, ty, z) != 3 && self.g.hang(x, ty, z) { self.relax(i, x, ty, z, c + C_DESCEND * (y - ty), LADDER); break; }
             if !self.g.passable(x, ty, z) { break; }
             ty -= 1;
@@ -1320,7 +1369,8 @@ impl Bot {
         let mut ty = y - 1;
         let mut pt = p - l;
         while ty >= self.g.y0 {
-            if self.g.p_stand_u(pt, x, ty, z) >= 0 { self.rx::<true>(fc, i, pt, x, ty, z, c + C_DROP + (y - ty) / 2, LADDER); break; }
+            let s16 = self.g.p_stand_u(pt, x, ty, z);
+            if s16 >= 0 { if (y - ty) * 16 - s16 <= self.nav.max_fall16 { self.rx::<true>(fc, i, pt, x, ty, z, c + C_DROP + (y - ty) / 2, LADDER); } break; }
             if self.g.p_rung_u(pt) != 3 && self.g.p_hang_u(pt) { self.rx::<true>(fc, i, pt, x, ty, z, c + C_DESCEND * (y - ty), LADDER); break; }
             if self.g.nvu(pt) & N_PASS == 0 { break; }
             ty -= 1;
@@ -1363,7 +1413,7 @@ impl Bot {
     fn head_clear(&self, x: i32, y: i32, z: i32, h: i32) -> bool {
         if h + 29 <= 32 { return true; }
         let s2 = self.g.get(x, y + 2, z) as usize;
-        t().walk_through[s2] || 32 + t().any_bottom[s2] as i32 >= h + 29
+        crate::bot::surv::wt()[s2] || 32 + t().any_bottom[s2] as i32 >= h + 29
     }
 
 

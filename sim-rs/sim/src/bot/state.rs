@@ -18,7 +18,31 @@ pub struct Stock {
     pub count: i32,
     pub chest_x: i32, pub chest_y: i32, pub chest_z: i32,
     pub slot: usize,
+    /// (registered containers, Site.Stock.ax .. pz) where the bot stands to open it (a stand cell), and the point on
+    /// the container it looks at; unused in the depot (BuildState.standX ...)
+    pub ax: i32, pub ay: i32, pub az: i32,
+    pub px: f64, pub py: f64, pub pz: f64,
 }
+impl Stock {
+    /// A depot chest slot (the access fields unused).
+    pub fn depot(item: u16, count: i32, chest_x: i32, chest_y: i32, chest_z: i32, slot: usize) -> Stock { Stock { item, count, chest_x, chest_y, chest_z, slot, ax: 0, ay: 0, az: 0, px: 0.0, py: 0.0, pz: 0.0 } }
+    /// Site.Stock.setAccess
+    pub fn set_access(&mut self, o: &Stock) { self.ax = o.ax; self.ay = o.ay; self.az = o.az; self.px = o.px; self.py = o.py; self.pz = o.pz; }
+}
+
+/// What a registered-containers site (Java `Site` with `depot` false: the client mod, the survival env) gives the
+/// builder beyond the stock list.
+#[derive(Clone, Debug, Default)]
+pub struct ClientSite {
+    /// every block of every supply container (both halves of a double chest), as `Pos.pack` longs (Site.containerBlocks)
+    pub container_blocks: Vec<i64>,
+    /// Site.looseStates: every loose-block state the target does not use, the chosen one first
+    pub loose_states: Vec<u16>,
+}
+
+/// mcb.game.Pos.pack (BlockPos.asLong): x 26 bits, z 26 bits, y 12 bits
+#[inline]
+pub fn pos_pack(x: i32, y: i32, z: i32) -> i64 { ((x as i64 & 0x3FFFFFF) << 38) | ((z as i64 & 0x3FFFFFF) << 12) | (y as i64 & 0xFFF) }
 
 #[derive(Default)]
 pub struct Spec {
@@ -53,6 +77,17 @@ pub struct Click {
 pub struct Bot {
     /// what MCB Builder's history added (bot/mi.rs)
     pub mi: super::mi::Mi,
+    /// Body.rules: what the world is like (`Rules::headless` in the depot)
+    pub rules: super::rules::Rules,
+    /// BuildState.depot: the supplies are the site's own depot of double chests (true), or registered containers read by
+    /// `survey` (the client sites)
+    pub depot: bool,
+    /// BuildState.supplyBlocks (registered containers): every block of a supply container
+    pub supply_blocks: FastSet<i64>,
+    /// BuildState.looseStates (empty in the depot: one loose kind)
+    pub loose_states: Vec<u16>,
+    /// client-sites and survival state of the classes (bot/client.rs)
+    pub cl: super::client::Cl,
     pub c: Sim,
     pub g: Grid,
     pub oracle: Oracle,
@@ -295,13 +330,19 @@ pub struct Bot {
 
 impl Bot {
     pub fn new(c: Sim, g: Grid, stock: Vec<Stock>, scaffold_item: u16, scaffold_state: u16, oracle: Oracle) -> Bot {
+        Bot::with_rules(c, g, stock, scaffold_item, scaffold_state, oracle, super::rules::Rules::headless(), None)
+    }
+
+    /// Java `new Builder(c, g, site, oracle, rules)`: `client` None for a depot site, else the registered containers'
+    /// site (its stock entries carry their access points).
+    pub fn with_rules(c: Sim, g: Grid, stock: Vec<Stock>, scaffold_item: u16, scaffold_state: u16, oracle: Oracle, rules: super::rules::Rules, client: Option<ClientSite>) -> Bot {
         let tb = t();
         let ncell = g.cur.len();
         let ncol = (g.nx * g.nz) as usize;
         let nav = Nav::new(ncell);
         let chest = tb.default_of("chest");
         let mut b = Bot {
-            mi: Default::default(), c, g, oracle, ray: Ray::default(),
+            mi: Default::default(), rules, depot: client.is_none(), supply_blocks: FastSet::default(), loose_states: client.as_ref().map(|s| s.loose_states.clone()).unwrap_or_default(), cl: Default::default(), c, g, oracle, ray: Ray::default(),
             ticks: 0, max_ticks: i64::MAX, stop_at: 0, snap_at: std::env::var("MCSIM_SNAP").ok().and_then(|v| v.split(',').next().and_then(|x| x.parse().ok())).unwrap_or(0), snap_r: std::env::var("MCSIM_SNAP").ok().and_then(|v| v.split(',').nth(1).and_then(|x| x.parse().ok())).unwrap_or(5), placed: 0, broken: 0, failed_clicks: 0, verbose: false, inventory_open_by_me: false, failed_step: -1, hold_sneak: false,
             hotbar_use: 0, hotbar_stamp: [0; 9], reach: 4.5, click: Click::default(), fd_no_occl: false,
             stock, scaffold_item, scaffold_state, tower_item: *tb.item_by_name.get("scaffolding").unwrap(), nav, scaffold: IntSet::new(),
@@ -330,10 +371,16 @@ impl Bot {
             kept_for_exit: 0, nostrand_kept: 0, stubs: 0, unsafe_spots: 0, last_cleanup_restock: -100000, dbg_unsafe: 0, dbg_cut: 0, dbg_dry: 0,
             events: None, timeline: None, watch: std::env::var("MCSIM_WATCH").ok().map(|v| { let p: Vec<i32> = v.split(',').map(|x| x.parse().unwrap()).collect(); [p[0], p[1], p[2]] }),
         };
-        for k in 0..b.stock.len() {
-            let (x, y, z) = (b.stock[k].chest_x, b.stock[k].chest_y, b.stock[k].chest_z);
-            b.g.set(x, y, z, chest);
-            b.g.set(x + 1, y, z, chest);
+        b.nav.max_fall16 = rules.max_fall16;
+        if b.depot {
+            for k in 0..b.stock.len() {
+                let (x, y, z) = (b.stock[k].chest_x, b.stock[k].chest_y, b.stock[k].chest_z);
+                b.g.set(x, y, z, chest);
+                b.g.set(x + 1, y, z, chest);
+            }
+        } else {
+            // registered containers are real blocks the grid already holds; only remember where they are
+            for &p in &client.as_ref().unwrap().container_blocks { b.supply_blocks.insert(p); }
         }
         // cells where temporary blocks may always go (the static part of scaffold_ok / tower_ok)
         let (gx0, gy0, gz0) = (b.g.x0, b.g.y0, b.g.z0);
@@ -433,7 +480,7 @@ impl Bot {
                 eprintln!("loss t={} {} {} -> {} | {} | {} | {}{}{}{}", self.ticks, self.rel(x, y, z), tb.name(old), tb.name(state), super::nav::act_now(), super::moves::loss_path(), format!("spare={} ", self.spares.as_ref().and_then(|m| m.get(&tb.item[old as usize]).copied()).unwrap_or(-99)), if self.cleaning { "cleaning " } else { "" }, if self.in_repair { "repair " } else { "" }, if self.main_done { "after-main" } else { "main" }); } }
         if self.events.is_some() && super::moves::ev_more() { let l = format!("{} C {} {}\n", self.ticks, self.rel(x, y, z), t().name(state)); self.ev_write(&l); }
         self.g.set(x, y, z, state);
-        if !self.g.inside(x, y, z) { return; }
+        if !self.g.inside(x, y, z) { self.g.outside_changed(x, y, z); return; }
         let tb = t();
         let i = self.g.idx(x, y, z);
         if tb.technical[state as usize] && self.piston_faces(x, y, z) { self.machine_live = true; if self.g.tgt[i] != 0 { self.pushed_into.insert(i as i32); } }
@@ -530,6 +577,7 @@ impl Bot {
     }
 
     pub fn skip(&mut self, i: usize, why: &str) {
+        self.cl.last_skip_why = why.to_string();
         if self.skipped[i] { return; }
         self.skipped[i] = true;
         self.skipped_cells += 1;
@@ -539,7 +587,12 @@ impl Bot {
         if self.verbose && self.skipped_cells < 60 { self.log(&format!("skip {} {}: {}", self.rel(self.g.x_of(i), self.g.y_of(i), self.g.z_of(i)), t().name(self.g.tgt[i]), why)); }
     }
 
-    pub fn is_supply_chest(&self, x: i32, y: i32, z: i32) -> bool { z < self.g.oz - 2 && kind_of(self.g.get(x, y, z)) == Kind::ChestBlock }
+    /// A block of a supply container: in the depot, a chest north of the build; otherwise any block of a registered
+    /// container.
+    pub fn is_supply_chest(&self, x: i32, y: i32, z: i32) -> bool {
+        if !self.depot { return self.supply_blocks.contains(&super::state::pos_pack(x, y, z)); }
+        z < self.g.oz - 2 && kind_of(self.g.get(x, y, z)) == Kind::ChestBlock
+    }
 
     /// Candidate `rodflip` (off by default): an end rod is placed against the tip of one that points the same way (see find_click).
     pub fn rodflip(&self) -> bool { crate::cand::on("rodflip") && crate::ckpt::armed(self.ticks) }

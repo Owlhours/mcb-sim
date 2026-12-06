@@ -62,6 +62,8 @@ impl Bot {
     pub fn body_tick(&mut self) {
         if self.ticks >= self.max_ticks { std::panic::panic_any(OutOfTime); }
         self.c.tick();
+        // (Grid.outside reads the world live: the world's cell array, wherever it is now)
+        if let Some(o) = self.g.outside.as_mut() { o.repoint(&self.c.w); }
         self.ticks += 1;
         super::nav::act_tick();
         if let Some((a, b)) = cell_log() {
@@ -102,6 +104,7 @@ impl Bot {
     }
 
     fn sync(&mut self) {
+        if self.rules.read_world { self.refresh_from_world(); }
         if self.c.changes.is_empty() { return; }
         let ch = std::mem::take(&mut self.c.changes);
         for &(x, y, z, s) in &ch { self.on_block_change(x, y, z, s); }
@@ -333,7 +336,14 @@ impl Bot {
             let (dx, dz) = (x as f64 + 0.5 - self.c.x(), z as f64 + 0.5 - self.c.z());
             let drift = dx * dx + dz * dz > 0.01;
             if drift { let pitch = self.c.pitch(); self.c.look(yaw_to(dx, dz), pitch); }
-            self.c.keys(drift, false, false, false, true, false, false);
+            // (Rules.timedClimb) the jump is let go at a tick chosen so that the hop out of the top does not end a hair
+            // above the top of the column (a real server sets such a player back)
+            let mut jump = true;
+            if self.rules.timed_climb && super::client::climb_sim() {
+                let (y, v, gr) = (self.c.y(), self.c.pl.vel[1], self.c.on_ground());
+                if !super::client::near_touch(y, v, gr, false, to_y) && super::client::near_touch(y, v, gr, true, to_y) { jump = false; self.cl.climb_gaps += 1; }
+            }
+            self.c.keys(drift, false, false, false, jump, false, false);
             self.tick();
             n += 1;
         }
@@ -536,6 +546,10 @@ impl Bot {
     pub fn break_block(&mut self, x: i32, y: i32, z: i32, ax: f64, ay: f64, az: f64, max_ticks: i32) -> bool { let _ag = super::nav::act("breaking a block");
         let before = self.g.get(x, y, z);
         if before == 0 { return true; }
+        // (Rules.ownBlocksOnly) only cells of the build box and the bot's own temporary blocks are ever broken
+        if !self.may_break(x, y, z) { self.cl.refused_breaks += 1; return false; }
+        // (Rules.fallDamage) not when it would drop the bot further than is safe
+        if self.dangerous_break(x, y, z) { self.cl.fall_breaks_refused += 1; return false; }
         // (candidate `nostand`) Not the block the bot stands on, when it would come down where it has no footing: on
         // a hopper's rim, in a cauldron, on a post. From such a place its searches have no move, and it stood there
         // for the rest of the build (it took its own bridge end or column away under itself, over a floor of hoppers).
@@ -554,6 +568,7 @@ impl Bot {
                 if self.ticks >= a && self.ticks <= b { eprintln!("{}", std::backtrace::Backtrace::force_capture()); }
             }
         }
+        if crate::sw::sw().tools && self.cl.tools.is_some() { self.hold_tool(before); }
         // ANYFACE: the attack goes at a forced hit on the face nearest the aim point
         let fh = if crate::sw::sw().anyface { Some(forced_break_hit(x, y, z, ax, ay, az)) } else { None };
         if let Some(h) = fh { self.mi.anyface_breaks += 1; self.look_at(ax, ay, az); self.c.force_hit(h); }

@@ -3,13 +3,13 @@
 //! move is `gap_moves` (Nav.gapMoves), the jump `gap_jump` (Moves.gapJump).
 //!
 //! Ported: GAP, MCB_GAP_WALK, MCB_GAP_NODOWN, MCB_GAP_MAX, MCB_GAP_COST, MCB_GAP_DOWNMAX, MCB_GAP_OFFTEMP, MCB_GAP_CLEAN,
-//! MCB_GAP_MAIN. Not ported (the simulator refuses them): MCB_GAP_BACK, MCB_GAP_RUN, MCB_GAP_PROBE, MCB_PLAN*. The
-//! fall-damage limits of a jump (`maxFall16`, MCB_GAP_RISKY) do not apply: the depot has no fall damage.
+//! MCB_GAP_MAIN, and the fall-damage limits of a jump (`maxFall16` < NO_FALL_LIMIT: client rules; MCB_GAP_RISKY). Not
+//! ported (the simulator refuses them): MCB_GAP_BACK, MCB_GAP_RUN, MCB_GAP_PROBE, MCB_PLAN*.
 use super::nav::*;
 use super::state::Bot;
 use crate::tables::*;
 
-pub struct GapSw { pub on: bool, pub walk_only: bool, pub down: bool, pub off_temp: bool, pub clean: bool, pub main_only: bool, pub max: i32, pub cost: i32, pub max_down: i32 }
+pub struct GapSw { pub risky: bool, pub on: bool, pub walk_only: bool, pub down: bool, pub off_temp: bool, pub clean: bool, pub main_only: bool, pub max: i32, pub cost: i32, pub max_down: i32 }
 
 pub fn gsw() -> &'static GapSw {
     static G: std::sync::OnceLock<GapSw> = std::sync::OnceLock::new();
@@ -20,7 +20,7 @@ pub fn gsw() -> &'static GapSw {
         for n in ["MCB_GAP_BACK", "MCB_GAP_RUN", "MCB_GAP_PROBE", "MCB_PLAN", "MCB_PLAN_EXIT"] {
             if e(n).is_some() { eprintln!("{n} is not ported to the simulator"); std::process::exit(2); }
         }
-        GapSw { on: e("MCB_GAP").is_some(), walk_only: e("MCB_GAP_WALK").is_some(), down: e("MCB_GAP_NODOWN").is_none(), off_temp: e("MCB_GAP_OFFTEMP").is_some(),
+        GapSw { risky: e("MCB_GAP_RISKY").is_some(), on: e("MCB_GAP").is_some(), walk_only: e("MCB_GAP_WALK").is_some(), down: e("MCB_GAP_NODOWN").is_none(), off_temp: e("MCB_GAP_OFFTEMP").is_some(),
             clean: e("MCB_GAP_CLEAN").is_some(), main_only: e("MCB_GAP_MAIN").is_some(), max: num("MCB_GAP_MAX", 4), cost: num("MCB_GAP_COST", 8), max_down: num("MCB_GAP_DOWNMAX", 6) }
     })
 }
@@ -85,7 +85,7 @@ impl Bot {
         let s = self.g.get(x, y, z);
         let tb = t();
         let su = s as usize;
-        tb.walk_through[su] && !tb.scaffolding[su] && !tb.climbable[su] && !crate::is_blk!(s, "cobweb") && !tb.fluid[su] && !hazard(s) && tb.door_edges[su] == 0 && !tb.closed_gate[su] && tb.rung[su] == 0
+        crate::bot::surv::wt()[su] && !tb.scaffolding[su] && !tb.climbable[su] && !crate::is_blk!(s, "cobweb") && !tb.fluid[su] && !crate::bot::surv::haz(s) && tb.door_edges[su] == 0 && !tb.closed_gate[su] && tb.rung[su] == 0
             && !(self.g.inside(x, y, z) && self.scaffold.contains(self.g.idx(x, y, z) as i32) && !self.g.is_tower(x, y, z))
     }
 
@@ -95,7 +95,9 @@ impl Bot {
         if ice(floor) || machine(floor) { return; }
         if !virtual_stand && !flat_top(floor) && !t().scaffolding[floor as usize] { return; }
         let gs = gsw();
-        let max_down = if gs.down { gs.max_down } else { 0 };
+        let mut max_down = if gs.down { gs.max_down } else { 0 };
+        let mf = self.nav.max_fall16;
+        if mf < NO_FALL_LIMIT { max_down = max_down.min(0.max((mf - 20) / 16)); }   // the jump adds 1.25 to the fall
         for d in 0..4usize {
             let (dx, dz) = (DXH4[d], DZH4[d]);
             let mut lowest = y - max_down;
@@ -105,6 +107,12 @@ impl Bot {
                 let mut b = y + 1;
                 while b - 1 >= lowest && self.gap_clear(jx, b - 1, jz) && self.g.stand16(jx, b - 1, jz) < 0 { b -= 1; }
                 if b > y { break; }
+                // with fall damage on: a missed jump into this column must not hurt (its floor within a harmless fall)
+                if mf < NO_FALL_LIMIT && !gs.risky {
+                    let land = self.landing(jx, b - 1, jz);
+                    let fy = land >> 2;
+                    if (land & 3) == L_NONE || (y - fy) * 16 + 20 > mf { break; }
+                }
                 lowest = lowest.max(b);
                 let (lx, lz) = (x + dx * l, z + dz * l);
                 if !self.g.inside(lx, y, lz) && !self.g.inside(lx, y + 1, lz) { continue; }
@@ -120,8 +128,15 @@ impl Bot {
                 if ty == i32::MIN || !self.g.inside(lx, ty, lz) || !self.gap_clear(lx, ty + 1, lz) || !self.gap_clear(lx, ty, lz) { continue; }
                 let dy = ty - y;
                 if l - 1 > max_gap(dy) { continue; }
+                // with fall damage on: overshooting the landing block must not hurt either (the column beyond it)
+                if mf < NO_FALL_LIMIT && !gs.risky {
+                    let (ox, oz) = (lx + dx, lz + dz);
+                    let land = self.landing(ox, ty + 1, oz);
+                    let fy = land >> 2;
+                    if (land & 3) == L_NONE || (y - fy) * 16 + 20 > mf { continue; }
+                }
                 let lf = self.g.get(lx, ty - 1, lz);
-                if ice(lf) || machine(lf) || hazard(lf) || !(flat_top(lf) || t().scaffolding[lf as usize]) { continue; }
+                if ice(lf) || machine(lf) || crate::bot::surv::haz(lf) || !(flat_top(lf) || t().scaffolding[lf as usize]) { continue; }
                 let pi = if F { self.g.pidx(lx, ty, lz) } else { 0 };
                 self.rx_pub::<F>(fc, ii, pi, lx, ty, lz, c + cost(l - 1, dy), GAP);
             }

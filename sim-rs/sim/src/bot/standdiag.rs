@@ -98,7 +98,7 @@ impl Bot {
             let tg = self.g.tgt[i];
             let sp = self.spec(tg);
             if !sp.placeable || self.body_in(x, y, z) { continue; }
-            if tb.gravity[tg as usize] { let b = self.g.get(x, y - 1, z) as usize; if b == 0 || tb.walk_through[b] || tb.replaceable[b] { continue; } }
+            if tb.gravity[tg as usize] { let b = self.g.get(x, y - 1, z) as usize; if b == 0 || crate::bot::surv::wt()[b] || tb.replaceable[b] { continue; } }
             if !self.find_click(x, y, z, sp.first, sp.table.as_ref().map(|v| v.as_slice()), e[0], e[1], e[2], sneak, 63) { noface += 1; continue; }
             let cn = self.col_next[self.col(x, z)];
             let why = if self.count(sp.item) == 0 { 1 }

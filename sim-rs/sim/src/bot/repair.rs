@@ -141,7 +141,7 @@ impl Bot {
                 let a = self.g.tgt[n] as usize;
                 // another hole on the way: nothing to break, but not open space either
                 if w == 0 && self.in_build(nx, ny, nz) && a != 0 && !crate::build::decorative(a) && !crate::build::game_master(a) { continue; }
-                if w == 0 || tb.walk_through[w] {
+                if w == 0 || crate::bot::surv::wt()[w] {
                     air += 1;
                     if air >= 2 || !self.in_build(nx, ny, nz) { open = true; break; }
                 } else {

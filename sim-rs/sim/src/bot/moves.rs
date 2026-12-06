@@ -320,7 +320,7 @@ impl Bot {
     /// Would putting the block into (x,y,z) from where the bot stands close its own way out? (Java `sealsIn0`)
     pub fn seals_in(&mut self, x: i32, y: i32, z: i32, tg: u16) -> bool { let _tg = super::nav::tag("seals_in");
         let rv = crate::rev::rev();
-        if t().walk_through[tg as usize] || !self.c.on_ground() { return false; }
+        if crate::bot::surv::wt()[tg as usize] || !self.c.on_ground() { return false; }
         let (bx, by, bz) = (self.cx(), self.cy(), self.cz());
         // (whatever is being closed off may be some way off: a hatch in the ceiling of the room the bot stands in)
         if (x - bx).abs() > 6 || (z - bz).abs() > 6 || y < by - 4 || y > by + 6 || !self.g.inside(bx, by, bz) { return false; }
@@ -441,7 +441,7 @@ impl Bot {
             let (qx, qy, qz) = (x0 + dx, y0 + dy, z0 + dz);
             if !self.g.inside(qx, qy, qz) || !self.body_in(qx, qy, qz) { continue; }
             let st = self.g.get(qx, qy, qz) as usize;
-            if st == 0 || tb.walk_through[st] && tb.door_edges[st] == 0 { continue; }
+            if st == 0 || crate::bot::surv::wt()[st] && tb.door_edges[st] == 0 { continue; }
             let opens = tb.hand_door[st] || (kind_of(st as u16) == Kind::TrapDoorBlock && !crate::is_blk!(st as u16, "iron_trapdoor"));
             if opens && self.toggle(qx, qy, qz) {
                 self.settle();
@@ -479,7 +479,7 @@ impl Bot {
         if h0 < 0 && self.c.on_ground() {
             for dy in 0..=1 {
                 let st = self.g.get(x0, y0 + dy, z0);
-                if st == 0 || tb.walk_through[st as usize] || !self.g.inside(x0, y0 + dy, z0) { continue; }
+                if st == 0 || crate::bot::surv::wt()[st as usize] || !self.g.inside(x0, y0 + dy, z0) { continue; }
                 let bt = self.break_ticks(st);
                 if bt < 0 || bt > 1500 || tb.full_cube[st as usize] { continue; }
                 let e = self.c.eye();
