@@ -11,13 +11,29 @@ as SurvivalRun's `engagements`: start, end, outcome, the cell at the start, hits
 Covariate cell (what the simulator knows exactly at the bot): `dark` (Level.isDarkOutside from the clock and rain:
 sky light <= 11), `loc` = hut (inside the hut's box) / sky (outdoors, open to the sky: no block above the head in
 the grid, else the tick-0 heightmap) / roof (outdoors under a block), `insom` (time since rest >= 72000: phantoms),
-`dead`. Sky exposure uses the trace's world_initial + blocks stream (exact inside the grid bounds).
+`dead`, `reach` (bin of the feet above the tick-0 ground of the column: REACH_BINS). Sky exposure uses the trace's world_initial + blocks stream (exact inside the grid bounds).
 """
 import sys, os, json, math, gzip
 sys.path.insert(0, '/work/tools')
 import mcbt
 
 R = 16.0  # MCB_SURV_MOBR
+# reach: the bot's feet above the tick-0 ground of its column (SurvivalRun.groundTop without the hut: the hut's columns
+# take the hut's floor), binned: <= 1 (on / just above the terrain), 2-3, 4-7, >= 8 (high on the build / scaffolds)
+REACH_BINS = (1, 3, 7)
+def reach_bin(dy): return sum(1 for b in REACH_BINS if dy > b)
+# groundTop's skipped blocks, by name (the sim uses the block tables: leaves, logs, bamboo, cactus, huge mushrooms and
+# blocks without collision; water counts as ground)
+NOCOLL = ('short_grass', 'tall_grass', 'fern', 'flower', 'tulip', 'orchid', 'allium', 'bluet', 'daisy', 'poppy', 'dandelion', 'lily_of',
+          'rose_bush', 'peony', 'lilac', 'sunflower', 'bush', 'sapling', 'vine', 'torch', 'sweet_berry', 'cobweb', 'sugar_cane',
+          'snow[layers=1]', 'pink_petals', 'glow_lichen', 'hanging_roots', 'spore_blossom', 'button', 'pressure_plate', 'rail', 'sign',
+          'carpet', 'lever', 'tripwire', 'redstone_wire', 'wheat', 'carrots', 'potatoes', 'beetroots', 'pitcher', 'torchflower', 'kelp', 'seagrass')
+def ground_skip(s):
+    n = s.split('[')[0].split(':')[-1]
+    if n in ('air', 'cave_air', 'void_air') or n.endswith('leaves') or n.endswith('_log') or n.endswith('_wood') or n.endswith('_stem') or n.endswith('_hyphae'): return True
+    if n in ('bamboo', 'cactus', 'mushroom_stem', 'brown_mushroom_block', 'red_mushroom_block', 'brown_mushroom', 'red_mushroom'): return True
+    if n in ('kelp', 'kelp_plant', 'seagrass', 'tall_seagrass'): return False  # fluid: ground
+    return any(w in s for w in NOCOLL)
 
 def lerp(a, x, y): return x + a * (y - x)
 def sky_level(tk, rain, thunder):
@@ -54,11 +70,28 @@ def extract(path):
     for st, run in zip(t.column('world_initial', 'state'), t.column('world_initial', 'run')):
         if not air[st]: grid[i:i + run] = b'\x01' * run
         i += run
+    # tick-0 ground per column (for reach)
+    gsk = [ground_skip(st) for st in states]
+    gnd = {}
+    i = 0
+    colgnd = [None] * (nx * nz)
+    for st, run in zip(t.column('world_initial', 'state'), t.column('world_initial', 'run')):
+        if not gsk[st]:
+            for k in range(i, i + run):
+                c = k % (nx * nz)
+                gy = k // (nx * nz)
+                if colgnd[c] is None or colgnd[c] < gy: colgnd[c] = gy
+        i += run
+    for c, gy in enumerate(colgnd):
+        gx, gz = c % nx, c // nx
+        x, z = gx + bmin[0], gz + bmin[2]
+        if hmin[0] - 1 <= x <= hmax[0] + 1 and hmin[2] - 1 <= z <= hmax[2] + 1: gnd[(x, z)] = hmin[1]
+        else: gnd[(x, z)] = gy + bmin[1] if gy is not None else bmin[1] - 1
     blocks = list(zip(t.column('blocks', 'tick'), t.column('blocks', 'x'), t.column('blocks', 'y'), t.column('blocks', 'z'), t.column('blocks', 'state')))
     bi = 0
     top = {}
     if 'surroundings' in t.streams:
-        for x, z, y in zip(t.column('surroundings', 'x'), t.column('surroundings', 'z'), t.column('surroundings', 'y')): top[(x, z)] = y
+        for x, z, y in zip(t.column('surroundings', 'x'), t.column('surroundings', 'z'), t.column('surroundings', 'y')): top[(x, z)] = y; gnd.setdefault((x, z), y)
     def idx(x, y, z):
         gx, gy, gz = x - bmin[0], y - bmin[1], z - bmin[2]
         if 0 <= gx < nx and 0 <= gy < ny and 0 <= gz < nz: return gx + nx * (gz + nz * gy)
@@ -119,7 +152,8 @@ def extract(path):
         since_rest += 5
         while di < len(deaths) and deaths[di] <= tick: since_rest = 0; di += 1
         insom = since_rest >= 72000
-        cell = f"{int(dark)},{loc},{int(insom)},{int(dead)}"
+        rch = reach_bin(by - gnd.get((bx, bz), bmin[1] - 1) - 1)
+        cell = f"{int(dark)},{loc},{int(insom)},{int(dead)},{rch}"
         cells[cell] = cells.get(cell, 0) + 5
         if tl and tl[-1][0] != cell[0]: edges.append([tick, int(dark)])
         tl.append(cell)
@@ -159,7 +193,8 @@ def extract(path):
             return g
         m = min(cand, key=gap)
         if gap(m) > 600: unattr.append([tk, amt, ty, src, hp]); continue
-        m['hits'].append([tk, amt, ty, hp, tl[min(len(tl) - 1, max(0, tk // 5 - 1))].split(',')[1] if tl else 'sky'])
+        hc = tl[min(len(tl) - 1, max(0, tk // 5 - 1))].split(',') if tl else ['0', 'sky', '0', '0', '0']
+        m['hits'].append([tk, amt, ty, hp, hc[1], 'hut' if hc[1] == 'hut' else hc[4]])
         for e in m['eps']:
             if e[0] - 10 <= tk <= e[1] + 5:
                 if hp <= 0: e[2] = 'bot_died'
@@ -167,13 +202,15 @@ def extract(path):
                 break
     # presence of an engaged mob per loc (alive ticks between its first engagement and the end of its last episode)
     for m in eng:
-        t1 = max(e[1] for e in m['eps']); pl = {}
+        t1 = max(e[1] for e in m['eps']); pl = {}; pr = {}
         for i in range(m['eng'] // 5 - 1, min(len(tl), t1 // 5)):
-            d, loc, ins, dd = tl[i].split(',')
+            d, loc, ins, dd, rch = tl[i].split(',')
             if dd == '1': continue
             pl[loc] = pl.get(loc, 0) + 5
-        m['pres'] = pl
-    return {'file': os.path.basename(path), 'build': h.get('build'), 'seed': str(h.get('seed')), 'rung': h.get('rung'), 'sleep': sw.get('MCB_SLEEP') == '1',
+            st = 'hut' if loc == 'hut' else rch
+            pr[st] = pr.get(st, 0) + 5
+        m['pres'] = pl; m['pres_r'] = pr
+    return {'file': os.path.basename(path), 'build': h.get('build'), 'seed': str(h.get('seed')), 'rung': h.get('rung'), 'sleep': sw.get('MCB_SLEEP') == '1', 'hutnight': sw.get('MCB_HUTNIGHT') == '1', 'arm': (h.get('run') or {}).get('arm', '') if isinstance(h.get('run'), dict) else '',
             'biome': sv.get('biome', ''), 'ticks': end, 'cells': cells, 'mobs': list(mobs.values()), 'deaths': deaths, 'edges': edges, 'dmg': dmg, 'unattr': unattr,
             'row': {k: sv.get(k, '') for k in ('deaths', 'death_causes', 'damage', 'damage_by', 'mobs_seen', 'engagements', 'night_ticks', 'sleeps', 'resets')},
             'events': [e for e in evs if e[1] in ('night', 'morning', 'death_cause', 'reset', 'recovered', 'hurt')]}
