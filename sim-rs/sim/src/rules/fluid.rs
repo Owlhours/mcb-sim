@@ -186,11 +186,14 @@ fn merged_face_occludes(src: &[[f64; 6]], tgt: &[[f64; 6]], dir: Dir) -> bool {
 
 /// FlowingFluid.canPassThroughWall
 fn can_pass_through_wall(dir: Dir, src_pos: P, src: S, tgt_pos: P, tgt: S) -> bool {
-    let (tfull, tempty, tb) = col_boxes(tgt, tgt_pos);
-    if tfull { return false; }
-    let (sfull, sempty, sb) = col_boxes(src, src_pos);
-    if sfull { return false; }
-    if sempty && tempty { return true; }
+    use crate::physics::{col_shape, CTX_EMPTY};
+    let (tsh, toff) = col_shape(tgt, tgt_pos, &CTX_EMPTY);
+    if tsh.full && toff == [tgt_pos.x as f64, tgt_pos.y as f64, tgt_pos.z as f64] { return false; }
+    let (ssh, soff) = col_shape(src, src_pos, &CTX_EMPTY);
+    if ssh.full && soff == [src_pos.x as f64, src_pos.y as f64, src_pos.z as f64] { return false; }
+    if ssh.empty && tsh.empty { return true; }
+    let (_, _, sb) = col_boxes(src, src_pos);
+    let (_, _, tb) = col_boxes(tgt, tgt_pos);
     !merged_face_occludes(&sb, &tb, dir)
 }
 
