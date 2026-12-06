@@ -116,6 +116,12 @@ pub struct Player {
     /// Off in the survival env as Java runs it (BotPlayer is client-authoritative: Entity.move never counts its falls,
     /// so the bot takes no fall damage and fallDistance stays 0).
     pub harness_falls: bool,
+    /// (survival, fluids) Entity.wasTouchingWater (isInWater), wasEyeInWater (the eyes in water as of the tick
+    /// before: isUnderWater), the fluid trackers of EntityFluidInteraction (height of the fluid above the feet, eyes
+    /// inside), Entity.firstTick, the swimming flag (Entity.setSwimming)
+    pub was_touching_water: bool, pub was_eye_in_water: bool,
+    pub water_height: f64, pub lava_height: f64, pub eye_water: bool, pub eye_lava: bool,
+    first_tick: bool, pub swimming: bool,
 }
 
 fn scaffolding_item() -> u16 {
@@ -141,6 +147,8 @@ impl Player {
             armor: [Stack::default(); 4], offhand: Stack::default(), last_damage: "", mining_eff: 0.0, fire_ticks: 0, use_item: Stack::default(), sleeping_pos: None, respawn: None,
             rng: crate::items::LegacyRandom::new(0x2545F4914F6CDD1Du64 as i64), harness_falls: std::env::var_os("MCB_HARNESS_FALLS").is_some(),
             move_dist: 0.0, fly_dist: 0.0, next_step: 1.0,
+            was_touching_water: false, was_eye_in_water: false, water_height: 0.0, lava_height: 0.0, eye_water: false, eye_lava: false,
+            first_tick: true, swimming: false,
         }
     }
 
@@ -228,10 +236,20 @@ impl Player {
         self.in_block_state = None;
         self.was_in_powder_snow = self.is_in_powder_snow;
         self.is_in_powder_snow = false;
+        // (survival) Entity.baseTick: wasEyeInWater, updateFluidInteraction (heights, eyes, currents), updateSwimming
+        if w.survival {
+            self.was_eye_in_water = self.eye_water;
+            self.update_fluid_interaction(w);
+            self.update_swimming(w);
+        }
         // (survival) Entity.baseTick: burning (on_fire every 20 ticks of remainingFireTicks, not while in lava)
         if w.survival && self.fire_ticks > 0 {
-            if self.fire_ticks % 20 == 0 && !self.in_fluid(w, true) { self.hurt(w, 1.0, sv::ON_FIRE); }
+            if self.fire_ticks % 20 == 0 && !self.is_in_lava() { self.hurt(w, 1.0, sv::ON_FIRE); }
             self.fire_ticks -= 1;
+        }
+        if w.survival {
+            if self.is_in_lava() { self.fall_distance *= 0.5; }
+            self.first_tick = false;
         }
         // ---- LivingEntity.baseTick: suffocation, (survival) air, then the death timer
         if self.health > 0.0 && self.is_in_wall(w) { self.hurt(w, 1.0, sv::IN_WALL); }
@@ -251,7 +269,7 @@ impl Player {
         if self.sprint_trigger_time > 0 { self.sprint_trigger_time -= 1; }
         let was_shift = self.key_presses.shift;
         let had_forward = self.move_vector[1] > 1.0e-5f32;
-        self.crouching = self.can_fit(w, POSE_CROUCHING) && (self.shift_key_down || !self.can_fit(w, POSE_STANDING));
+        self.crouching = !self.is_swimming() && self.can_fit(w, POSE_CROUCHING) && (self.shift_key_down || (!self.sleeping && !self.can_fit(w, POSE_STANDING)));
         self.key_presses = self.pending_keys;
         let imp = |a: bool, b: bool| -> f32 { if a == b { 0.0 } else if a { 1.0 } else { -1.0 } };
         let (mx, my) = (imp(self.key_presses.left, self.key_presses.right), imp(self.key_presses.forward, self.key_presses.backward));
@@ -270,10 +288,13 @@ impl Player {
         let using = self.use_item_ticks > 0;
         if was_shift || using || self.key_presses.backward { self.sprint_trigger_time = 0; }
         let has_forward = self.move_vector[1] > 1.0e-5f32;
-        let moving_slowly = self.crouching || self.pose == POSE_SWIMMING;
-        // (BotPlayer.isSprintingPossible: hasEnoughFoodToDoExhaustiveManoeuvres - food > 6 - matters in survival only)
-        let food_ok = self.food_level > 6 || !w.survival;
-        if !self.sprinting && has_forward && !moving_slowly && !using && food_ok {
+        // LocalPlayer.isMovingSlowly: crouching or crawling (the swimming pose out of water)
+        let moving_slowly = self.crouching || (self.pose == POSE_SWIMMING && !self.was_touching_water);
+        // BotPlayer.isSprintingPossible: hasEnoughFoodToDoExhaustiveManoeuvres (food > 6: matters in survival only),
+        // not in shallow water; canStartSprinting: moving slowly only under water
+        let under = self.is_under_water();
+        let food_ok = (self.food_level > 6 || !w.survival) && !(self.was_touching_water && !under);
+        if !self.sprinting && has_forward && (!moving_slowly || under) && !using && food_ok {
             if !had_forward {
                 if self.sprint_trigger_time > 0 { self.sprinting = true; } else { self.sprint_trigger_time = 7; }
             }
@@ -301,14 +322,38 @@ impl Player {
         // isImmobile: a dying (or sleeping) body takes no input
         if self.health <= 0.0 || self.sleeping { self.jumping = false; self.xxa = 0.0; self.zza = 0.0; }
         if self.jumping {
-            if self.on_ground && self.no_jump_delay == 0 {
-                self.jump_from_ground(w);
-                self.no_jump_delay = 10;
+            // LivingEntity.aiStep "jump": in water (deeper than 0.4, or not standing) jumpInLiquid +0.04; in lava the
+            // same unless standing in shallow lava; else a jump from the ground (or from shallow water)
+            let in_lava = self.is_in_lava();
+            let fh = if in_lava { self.lava_height } else { self.water_height };
+            let in_water_h = self.was_touching_water && fh > 0.0;
+            let thr = self.fluid_jump_threshold();
+            if !in_water_h || (self.on_ground && !(fh > thr)) {
+                if !in_lava || (self.on_ground && self.lava_height <= thr) {
+                    if (self.on_ground || (in_water_h && fh <= thr)) && self.no_jump_delay == 0 {
+                        self.jump_from_ground(w);
+                        self.no_jump_delay = 10;
+                    }
+                } else {
+                    self.vel[1] += 0.04f32 as f64;
+                }
+            } else {
+                self.vel[1] += 0.04f32 as f64;
             }
         } else {
             self.no_jump_delay = 0;
         }
-        self.travel_in_air(w);
+        // Player.travel: the swimming pose steers up and down by the look
+        if self.is_swimming() {
+            let ly = view_vector(self.pitch, self.yaw)[1];
+            let mult = if ly < -0.2 { 0.085 } else { 0.06 };
+            let above = p(floor(self.pos[0]), floor(self.pos[1] + 1.0 - 0.1), floor(self.pos[2]));
+            if ly <= 0.0 || self.jumping || rules::fluid::has_fluid(w.get(above)) {
+                self.vel[1] += (ly - self.vel[1]) * mult;
+            }
+        }
+        // LivingEntity.travel
+        if w.survival && (self.was_touching_water || self.is_in_lava()) { self.travel_in_fluid(w); } else { self.travel_in_air(w); }
         // the blocks asked below (pressure plates, tripwire) look for entities by their current boxes
         for e in w.entities.iter_mut() { if e.is_player { e.bb = self.bb; e.pos = self.pos; } }
         self.apply_effects_from_blocks(w);
@@ -391,29 +436,117 @@ impl Player {
     }
 
     // ------------------------------------------------------------------ (survival) fluids, air
-    /// Entity.isInWater / isInLava (as updateFluidHeightAndDoFluidPushing finds them): the box deflated by 0.001
-    /// reaches below the fluid surface of a cell of that fluid. Stage A: fluids do not push or slow the body.
-    pub fn in_fluid(&self, w: &World, lava: bool) -> bool {
-        let b = self.bb.deflate(0.001);
-        for x in floor(b.min[0])..=floor(b.max[0] - 1.0e-9).max(floor(b.min[0])) {
-            for y in floor(b.min[1])..=floor(b.max[1]) {
-                for z in floor(b.min[2])..=floor(b.max[2] - 1.0e-9).max(floor(b.min[2])) {
-                    let q = p(x, y, z);
-                    let s = w.get(q);
-                    if !sv::is_fluid_of(s, lava) { continue; }
-                    let h = y as f64 + sv::fluid_height(w, s, q) as f64;
-                    if h >= b.min[1] { return true; }
-                }
-            }
-        }
-        false
+    /// Entity.isInWater (wasTouchingWater) / isInLava (not in the first tick), as the last updateFluidInteraction found
+    /// them (once a tick in Entity.baseTick). (`_w` is kept for the callers of the stage-A version.)
+    pub fn in_fluid(&self, _w: &World, lava: bool) -> bool { if lava { self.is_in_lava() } else { self.was_touching_water } }
+    pub fn is_in_lava(&self) -> bool { !self.first_tick && self.lava_height > 0.0 }
+    /// Entity.isEyeInFluid(WATER): the eyes in a water cell, below its surface (EntityFluidInteraction)
+    pub fn eye_in_water(&self, _w: &World) -> bool { self.eye_water }
+    /// Entity.isUnderWater: wasEyeInWater (the eyes as of the tick before) and in water
+    pub fn is_under_water(&self) -> bool { self.was_eye_in_water && self.was_touching_water }
+    /// Player.isSwimming (the swimming flag; never flying here)
+    pub fn is_swimming(&self) -> bool { self.swimming }
+    /// Entity.getFluidJumpThreshold
+    fn fluid_jump_threshold(&self) -> f64 { if (self.eye_height() as f64) < 0.4 { 0.0 } else { 0.4 } }
+
+    /// Entity.updateFluidInteraction -> EntityFluidInteraction.update (the box deflated by 0.001; per fluid the
+    /// highest surface above the feet, whether the eye cell holds the eyes below its surface, the average current)
+    /// then the fall distance reset in water and the currents applied (Player: the average, water x0.014, lava
+    /// x0.0023333 in the overworld). The splash (sound, particles: draws from the player's random) and
+    /// GameEvent.SPLASH are not modelled.
+    fn update_fluid_interaction(&mut self, w: &World) {
+        use crate::rules::fluid as fl;
+        let (tw, tl) = fl::interaction(w, &self.bb, self.pos[1] + self.eye_height() as f64, floor(self.pos[0]), floor(self.pos[2]));
+        self.water_height = tw.height; self.lava_height = tl.height; self.eye_water = tw.eyes; self.eye_lava = tl.eyes;
+        let in_water = tw.height > 0.0;
+        if in_water { self.fall_distance = 0.0; }
+        self.was_touching_water = in_water;
+        if in_water { fl::apply_current(&tw, &mut self.vel, fl::WATER_PUSH, true); }
+        if tl.height > 0.0 { fl::apply_current(&tl, &mut self.vel, fl::LAVA_PUSH, true); }
     }
-    /// Entity.isEyeInFluid(WATER) (Entity.updateFluidOnEyes: the eye 0.11111111 lower, below the water's surface)
-    pub fn eye_in_water(&self, w: &World) -> bool {
-        let ey = self.pos[1] + self.eye_height() as f64 - 0.11111111f32 as f64;
-        let q = p(floor(self.pos[0]), floor(ey), floor(self.pos[2]));
-        let s = w.get(q);
-        sv::is_fluid_of(s, false) && q.y as f64 + sv::fluid_height(w, s, q) as f64 > ey
+    /// Player.updateSwimming -> Entity.updateSwimming (only while sprinting: the bot does not sprint in water)
+    fn update_swimming(&mut self, w: &World) {
+        self.swimming = if self.swimming {
+            self.sprinting && self.was_touching_water
+        } else {
+            self.sprinting && self.is_under_water() && crate::rules::fluid::fluid_of(w.get(self.block_pos)).is_water()
+        };
+    }
+    /// Entity.isFree(dx, dy, dz): the box moved there collides with nothing and holds no liquid
+    fn is_free(&self, w: &World, d: [f64; 3]) -> bool {
+        let b = self.bb.moved(d[0], d[1], d[2]);
+        if !no_collision(w, &self.ctx(), &b) { return false; }
+        // Level.containsAnyLiquid
+        for x in floor(b.min[0])..b.max[0].ceil() as i32 { for y in floor(b.min[1])..b.max[1].ceil() as i32 { for z in floor(b.min[2])..b.max[2].ceil() as i32 {
+            if crate::rules::fluid::has_fluid(w.get(p(x, y, z))) { return false; }
+        } } }
+        true
+    }
+    /// Entity.moveRelative(speed, input)
+    fn move_relative(&mut self, sp: f32) {
+        let (ix, iz) = (self.xxa as f64, self.zza as f64);
+        let len = ix * ix + iz * iz;
+        if len >= 1.0e-7 {
+            let (mut nx, mut nz) = (ix, iz);
+            if len > 1.0 { let l = len.sqrt(); nx /= l; nz /= l; }
+            nx *= sp as f64; nz *= sp as f64;
+            let ang = self.yaw * (std::f64::consts::PI / 180.0) as f32;
+            let (sn, cs) = (msin(ang as f64) as f64, mcos(ang as f64) as f64);
+            self.vel[0] += nx * cs - nz * sn;
+            self.vel[2] += nz * cs + nx * sn;
+        }
+    }
+    /// LivingEntity.getFluidFallingAdjustedMovement (gravity 0.08)
+    fn fluid_falling_adjusted(&self, falling: bool, m: [f64; 3]) -> [f64; 3] {
+        let g = 0.08;
+        if self.sprinting { return m; }
+        let yd = if falling && (m[1] - 0.005).abs() >= 0.003 && (m[1] - g / 16.0).abs() < 0.003 { -0.003 } else { m[1] - g / 16.0 };
+        [m[0], yd, m[2]]
+    }
+    /// LivingEntity.jumpOutOfFluid: against a wall with room 0.6 higher, out of the fluid: up at 0.3
+    fn jump_out_of_fluid(&mut self, w: &World, old_y: f64) {
+        let m = self.vel;
+        if self.horizontal_collision && self.is_free(w, [m[0], m[1] + 0.6f32 as f64 - self.pos[1] + old_y, m[2]]) {
+            self.vel[1] = 0.3f32 as f64;
+        }
+    }
+    /// LivingEntity.travelInFluid: travelInWater (slow-down 0.8, 0.9 sprinting; the kit boots' depth strider III:
+    /// water_movement_efficiency 1, halved off the ground) / travelInLava
+    fn travel_in_fluid(&mut self, w: &mut World) {
+        let falling = self.vel[1] <= 0.0;
+        let old_y = self.pos[1];
+        let g = 0.08f64;
+        if self.was_touching_water {
+            let mut slow = if self.sprinting { 0.9f32 } else { 0.8f32 };
+            let mut speed = 0.02f32;
+            // depth strider III: 3 x 0.33333334, clamped to the attribute's 1.0
+            let mut ww: f32 = if sv::is_kit_boots(self.armor[sv::FEET]) { ((0.33333334f32 + 0.33333334f32 * 2.0f32) as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            if !self.on_ground { ww *= 0.5f32; }
+            if ww > 0.0 {
+                slow += (0.54600006f32 - slow) * ww;
+                speed += (self.speed() - speed) * ww;
+            }
+            self.move_relative(speed);
+            let d = self.vel;
+            self.do_move(w, d);
+            let mut m = self.vel;
+            if self.horizontal_collision && self.on_climbable(w) { m[1] = 0.2; }
+            m = [m[0] * slow as f64, m[1] * 0.8f32 as f64, m[2] * slow as f64];
+            self.vel = self.fluid_falling_adjusted(falling, m);
+            self.jump_out_of_fluid(w, old_y);
+        } else {
+            self.move_relative(0.02f32);
+            let d = self.vel;
+            self.do_move(w, d);
+            if self.lava_height <= self.fluid_jump_threshold() {
+                let m = [self.vel[0] * 0.5, self.vel[1] * 0.8f32 as f64, self.vel[2] * 0.5];
+                self.vel = self.fluid_falling_adjusted(falling, m);
+            } else {
+                self.vel = [self.vel[0] * 0.5, self.vel[1] * 0.5, self.vel[2] * 0.5];
+            }
+            self.vel[1] += -g / 4.0;
+            self.jump_out_of_fluid(w, old_y);
+        }
     }
     /// LivingEntity.baseTick's air supply: under water (not in a bubble column) air goes down - the kit helmet's
     /// respiration III (oxygen_bonus 3) keeps it with chance 3/4, drawn from the player's random - and at -20 the
@@ -688,18 +821,7 @@ impl Player {
         let sp = if self.on_ground {
             if block_friction as f64 > 0.6 { self.speed() * (0.21600002f32 / (block_friction * block_friction * block_friction)) } else { self.speed() }
         } else if self.sprinting { 0.025999999f32 } else { 0.02f32 };
-        // moveRelative
-        let (ix, iz) = (self.xxa as f64, self.zza as f64);
-        let len = ix * ix + iz * iz;
-        if len >= 1.0e-7 {
-            let (mut nx, mut nz) = (ix, iz);
-            if len > 1.0 { let l = len.sqrt(); nx /= l; nz /= l; }
-            nx *= sp as f64; nz *= sp as f64;
-            let ang = self.yaw * (std::f64::consts::PI / 180.0) as f32;
-            let (sn, cs) = (msin(ang as f64) as f64, mcos(ang as f64) as f64);
-            self.vel[0] += nx * cs - nz * sn;
-            self.vel[2] += nz * cs + nx * sn;
-        }
+        self.move_relative(sp);
         // handleOnClimbable
         if self.on_climbable(w) {
             self.fall_distance = 0.0;
@@ -860,7 +982,8 @@ impl Player {
             let mut produced = self.vibration_from_block(w, effect_state, only_effect, movement);
             if !only_effect { produced |= self.vibration_from_block(w, supporting_state, true, movement); }
             if produced { self.next_step = (self.move_dist as i32 + 1) as f32; }
-            // (isInWater: never)
+            // in water: the next step all the same (the swim sound and GameEvent.SWIM are not modelled)
+            else if self.was_touching_water { self.next_step = (self.move_dist as i32 + 1) as f32; }
         }
         // (processFlappingMovement: players do not flap)
     }
@@ -869,7 +992,7 @@ impl Player {
     fn vibration_from_block(&mut self, w: &mut World, s: S, vibrate: bool, movement: [f64; 3]) -> bool {
         if t().air[s as usize] { return false; }
         let climbable = Self::state_climbable(s);
-        if self.on_ground || climbable || (self.pose == POSE_CROUCHING && movement[1] == 0.0) {
+        if (self.on_ground || climbable || (self.pose == POSE_CROUCHING && movement[1] == 0.0)) && !self.is_swimming() {
             if vibrate { rules::vibrations::emit(w, rules::vibrations::Ev::Step, self.pos, rules::vibrations::Ctx::of(self.shift_key_down, s)); }
             return true;
         }
@@ -1094,7 +1217,7 @@ impl Player {
     fn update_pose(&mut self, w: &World) {
         if self.sleeping { if self.pose != POSE_SLEEPING { self.pose = POSE_SLEEPING; self.bb = make_bb(self.pos, self.pose); } return; }
         if self.can_fit(w, POSE_SWIMMING) {
-            let desired = if self.shift_key_down { POSE_CROUCHING } else { POSE_STANDING };
+            let desired = if self.is_swimming() { POSE_SWIMMING } else if self.shift_key_down { POSE_CROUCHING } else { POSE_STANDING };
             let actual = if self.can_fit(w, desired) { desired } else if self.can_fit(w, POSE_CROUCHING) { POSE_CROUCHING } else { POSE_SWIMMING };
             if actual != self.pose {
                 self.pose = actual;
