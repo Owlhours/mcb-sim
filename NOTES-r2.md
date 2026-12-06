@@ -60,9 +60,11 @@ flood_fills/_fails, unstrands/_fails, cell_cleared) summed over the main segment
   are the same mobs), its daylight wait stops as soon as any mob is present; after a death on the way back the bot gives
   up whenever a mob is still engaged. Java's "taken by a mob" drop fate is never counted (drop_mob 0).
 - **The walled hut**: while both doorway cells are shut (`World::hut_wall`, checked before every mob tick in
-  `Sim::tick`), the model's in-hut hit acceptance `hit.hutmult` is replaced by `hit.hutmult_walled` from the params
-  (default 0.0 if the key is absent; read by survrun.rs `hut_mult_walled`). To be fitted by the mob agent on Java's
-  HUTNIGHT mobs-on campaigns (r2n*). Arrivals at the hut are not changed (mobs_seen / engagements still count them).
+  `Sim::tick`), the model's in-hut hit multipliers - `reach.<type>[0]` of every type (state 0 = in the hut; with older
+  params without reach, the legacy acceptance `hit.hutmult`) - are replaced by `hit.hutmult_walled` from the params, a
+  multiplier of the mob's mean hit rate (default 0.0 if the key is absent; read by survrun.rs `hut_mult_walled`). mobfit
+  fits it from MCB_HUTNIGHT traces (r2n*). Arrivals at the hut are not changed (mobs_seen / engagements still count them).
+  Changing reach[0] also changes the thinning top for the other states while the hut is walled (the bot is inside then).
 - **Powder snow and the shovel**: in 26.2 powder snow is in no mineable tag, so the kit shovel breaks it at hand speed
   (1 / 0.25 / 30 a tick, 8 ticks). Java's Nav.C_SNOW comment ("instant with the kit's shovel") is the author's
   assumption; the game decides on both sides. PowderSnowBlock's falling collision shape (fallDistance > 2.5) never
