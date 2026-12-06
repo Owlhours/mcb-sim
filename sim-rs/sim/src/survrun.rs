@@ -603,9 +603,9 @@ mod tests {
 /// `mcsim surv <hash|list-file> out.tsv [--terrain DIR] [--index FILE] [--java ROWS.tsv]... [--ticks N] [--rung R] [--verbose]`:
 /// runs builds in the survival env and appends one row per build to out.tsv in the Java ladder runner's format (the 33
 /// usual columns, then the survival ones; a header first when the file is new). The terrain snapshot of a build is
-/// found, in this order: in the index (`--index`, default DIR/index.tsv: columns `build`, `wseed`, `file` - the file
+/// found, in this order: in the index given by `--index` (columns `build`, `wseed`, `file` - the file
 /// name relative to DIR or absolute - and, optionally, `biome`, `site_tries`, `terrain`), from a Java row of the build
-/// (`--java`: site_x, site_z, wseed, biome, site_tries -> survival::terrain_path), else the one snapshot in DIR of the
+/// (`--java`: site_x, site_z, wseed, biome, site_tries -> survival::terrain_path), in DIR/index.tsv, else the one snapshot in DIR of the
 /// build's size for the world seed (MCB_WSEED, default 1000 + MCB_SEED). DIR: --terrain, $MCB_SURV_TERRAIN, /work/terrain.
 pub fn surv_main(args: &[String]) -> i32 {
     let mut dir = std::env::var("MCB_SURV_TERRAIN").unwrap_or_else(|_| "/work/terrain".into());
@@ -649,12 +649,15 @@ pub fn surv_main(args: &[String]) -> i32 {
         let (mut biome, mut tries, mut tnote) = (String::new(), String::new(), String::new());
         let mut wseed = wseed_default;
         let mut path: Option<std::path::PathBuf> = None;
-        if let Some(r) = idx_rows.iter().find(|r| r.get("build") == Some(h)) {
+        // (an explicit --index first; then a --java row of the build; the default DIR/index.tsv only without one: a
+        // campaign whose seeds ran on other worlds, wseed 1000 + seed, names its sites by its rows)
+        let jrow = java_rows.iter().find(|r| r.get("build") == Some(h));
+        if let Some(r) = idx_rows.iter().find(|r| r.get("build") == Some(h)).filter(|_| index.is_some() || jrow.is_none()) {
             if let Some(w) = r.get("wseed").and_then(|v| v.parse().ok()) { wseed = w; }
             if let Some(f) = r.get("file") { let pf = std::path::Path::new(f); path = Some(if pf.is_absolute() { pf.to_path_buf() } else { std::path::Path::new(&dir).join(pf) }); }
             biome = r.get("biome").cloned().unwrap_or_default(); tries = r.get("site_tries").cloned().unwrap_or_default(); tnote = r.get("terrain").cloned().unwrap_or_default();
         }
-        if let Some(r) = java_rows.iter().find(|r| r.get("build") == Some(h)) {
+        if let Some(r) = jrow {
             if path.is_none() {
                 if let Some(w) = r.get("wseed").and_then(|v| v.parse().ok()) { wseed = w; }
                 let (sx, sz): (i32, i32) = (r.get("site_x").and_then(|v| v.parse().ok()).unwrap_or(0), r.get("site_z").and_then(|v| v.parse().ok()).unwrap_or(0));
