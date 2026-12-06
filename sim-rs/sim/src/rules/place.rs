@@ -1034,8 +1034,10 @@ pub fn can_survive(w: &World, s: S, pos: P) -> bool {
 /// Block.getStateForPlacement(context) for the block with index `b`.
 pub fn state_for_placement(w: &World, c: &PlaceCtx, b: u16) -> Option<S> {
     let r = state_for_placement_inner(w, c, b)?;
-    // every `.setValue(WATERLOGGED, <fluid at the clicked position is water>)`: there is no water
-    Some(tw(r, P_WATERLOGGED, V_FALSE))
+    // every `.setValue(WATERLOGGED, <fluid at the clicked position is water>)`: no water in the depot env; (survival)
+    // source water in the cell (not a double slab) - approximated for the few blocks that decide otherwise
+    let wl = w.survival && crate::rules::fluid::placed_waterlogged(w, c.pos(), r);
+    Some(tw(r, P_WATERLOGGED, if wl { V_TRUE } else { V_FALSE }))
 }
 
 fn state_for_placement_inner(w: &World, c: &PlaceCtx, b: u16) -> Option<S> {

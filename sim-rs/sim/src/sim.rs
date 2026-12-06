@@ -476,6 +476,16 @@ impl Sim {
             self.pl.cause_food_exhaustion(0.005);
             if crate::rules::survival::held_tool(held) == crate::rules::survival::Tool::None { self.w.drop_block(q, st); } else { self.w.drop_block_with(q, st, held); }
         }
+        // (survival) IceBlock.playerDestroy (after the drops): without silk touch (the kit axe, shovel and hoe have it)
+        // the ice melts into water when what is below blocks motion or is a liquid
+        if changed && self.w.survival && crate::is_blk!(st, "ice") {
+            use crate::rules::survival::Tool;
+            let silk = matches!(crate::rules::survival::held_tool(held), Tool::Axe | Tool::Shovel | Tool::Hoe);
+            let below = self.w.get(q.below());
+            if !silk && (crate::rules::fluid::blocks_motion(below) || crate::rules::fluid::is_liquid(below)) {
+                self.w.set_block(q, t().default_of("water"), F_ALL);
+            }
+        }
         true
     }
 
@@ -672,6 +682,8 @@ impl Sim {
         if self.w.survival { self.survival_level_tick(); }
         self.w.game_time += 1;
         self.w.run_scheduled();
+        // (survival) ServerLevel.tick: the fluid ticks after the block ticks
+        if self.w.survival { self.w.run_fluid_ticks(); }
         // (survival) ServerChunkCache.tickChunks: the random ticks, before the changes are broadcast
         if self.w.survival { self.w.random_ticks(); }
         // ServerChunkCache.broadcastChangedChunks

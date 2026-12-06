@@ -1264,9 +1264,10 @@ pub fn destroyed(w: &mut World, pos: P, s: S) {
         let eggs = get(s, P_EGGS).unwrap_or(1);
         if eggs <= 1 { w.destroy_block(pos, false); } else { w.set_block(pos, with(s, P_EGGS, eggs - 1), 2); }
     } else if is_blk!(s, "ice") {
-        // IceBlock.playerDestroy: melts into water when something solid is below - water is not modelled
+        // IceBlock.playerDestroy: melts into water when something solid is below - water is not modelled in the depot
+        // env (survival: Sim::destroy_block melts it)
         let below = w.get(pos.below());
-        if !t().no_collision[below as usize] { w.unmodelled += 1; }
+        if !w.survival && !t().no_collision[below as usize] { w.unmodelled += 1; }
     }
 }
 

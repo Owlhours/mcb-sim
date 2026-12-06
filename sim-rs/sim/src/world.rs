@@ -63,6 +63,9 @@ pub struct World {
     sched: BTreeSet<(i64, i8, u64, i32, i32, i32, u16)>,
     sched_set: FastSet<(P, u16)>,
     sched_order: u64,
+    /// (survival) ServerLevel.fluidTicks: (trigger, priority, order, pos, fluid type: rules::fluid::WATER ..)
+    fsched: BTreeSet<(i64, i8, u64, i32, i32, i32, u8)>,
+    fsched_set: FastSet<(P, u8)>,
     block_events: VecDeque<(P, u16, u8, u8)>,
     block_event_set: FastSet<(P, u16, u8, u8)>,
     // neighbour updater
@@ -121,7 +124,7 @@ impl World {
             cells: vec![0; (nx as usize) * (ny as usize) * (nz as usize)],
             ground_top, max_y, game_time: 0,
             grass, dirt: tb.default_of("dirt"), bedrock: tb.default_of("bedrock"),
-            sched: BTreeSet::new(), sched_set: FastSet::default(), sched_order: 0,
+            sched: BTreeSet::new(), sched_set: FastSet::default(), sched_order: 0, fsched: BTreeSet::new(), fsched_set: FastSet::default(),
             block_events: VecDeque::new(), block_event_set: FastSet::default(),
             stack: Vec::new(), added: Vec::new(), upd_count: 0,
             changed: Vec::new(), changed_set: FastSet::default(),
@@ -270,7 +273,9 @@ impl World {
 
     /// Level.removeBlock
     pub fn remove_block(&mut self, q: P, moved: bool) -> bool {
-        self.set_block(q, 0, F_ALL | if moved { F_MOVED_BY_PISTON } else { 0 })
+        // (the cell's fluid stays: waterlogged blocks, kelp ... leave water)
+        let left = if self.survival { rules::fluid::leftover(self.get(q)) } else { 0 };
+        self.set_block(q, left, F_ALL | if moved { F_MOVED_BY_PISTON } else { 0 })
     }
     /// Level.destroyBlock (nothing drops in this world)
     pub fn destroy_block(&mut self, q: P, _drop: bool) -> bool { self.destroy_block_limit(q, _drop, 512) }
@@ -279,7 +284,8 @@ impl World {
         if t().air[old as usize] { return false; }
         // (Level.destroyBlock: Block.dropResources first - items only with block drops on, the capped env)
         if _drop && self.drops_on { self.drop_block(q, old); }
-        let destroyed = self.set_block_limit(q, 0, F_ALL, limit);
+        let left = if self.survival { rules::fluid::leftover(old) } else { 0 };
+        let destroyed = self.set_block_limit(q, left, F_ALL, limit);
         if destroyed { rules::vibrations::emit_at(self, rules::vibrations::Ev::BlockDestroy, q, rules::vibrations::Ctx::state(old)); }
         destroyed
     }
@@ -412,7 +418,35 @@ impl World {
     }
     pub fn has_scheduled_tick(&self, pos: P, block: u16) -> bool { self.sched_set.contains(&(pos, block)) }
     /// LevelTicks.willTickThisTick is not modelled separately: a tick being run counts as no longer scheduled.
-    pub fn scheduled_count(&self) -> usize { self.sched.len() }
+    pub fn scheduled_count(&self) -> usize { self.sched.len() + self.fsched.len() }
+
+    /// (survival) Level.scheduleTick(pos, fluid, delay): the fluid tick list (priority normal)
+    pub fn schedule_fluid_tick(&mut self, pos: P, fluid: u8, delay: i32) {
+        if !self.inside(pos) || fluid == 0 { return; }
+        if !self.fsched_set.insert((pos, fluid)) { return; }
+        self.sched_order += 1;
+        self.fsched.insert((self.game_time + delay as i64, 0, self.sched_order, pos.x, pos.y, pos.z, fluid));
+    }
+    pub fn has_scheduled_fluid_tick(&self, pos: P, fluid: u8) -> bool { self.fsched_set.contains(&(pos, fluid)) }
+    /// (survival) ServerLevel.tick: fluidTicks.tick after the block ticks (tickFluid: the fluid there still of that type)
+    pub fn run_fluid_ticks(&mut self) {
+        if self.fsched.is_empty() { return; }
+        let now = self.game_time;
+        let mut due = Vec::new();
+        while let Some(first) = self.fsched.iter().next().cloned() {
+            if first.0 > now || due.len() >= 65536 { break; }
+            self.fsched.remove(&first);
+            due.push(first);
+        }
+        for d in &due { self.fsched_set.remove(&(p(d.3, d.4, d.5), d.6)); }
+        for d in due {
+            let q = p(d.3, d.4, d.5);
+            if rules::fluid::fluid_of(self.get(q)).ty == d.6 {
+                self.n_ticks += 1;
+                rules::fluid::tick(self, q);
+            }
+        }
+    }
 
     /// Runs the block ticks that are due (ServerLevel.tick: blockTicks.tick).
     pub fn run_scheduled(&mut self) {
@@ -478,7 +512,12 @@ impl World {
 /// `rules::neighbor_reacts`).
 fn react() -> &'static [u8] {
     static V: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    V.get_or_init(|| { let tb = t(); (0..tb.block.len()).map(|s| { let k = tb.kind(s as S); rules::shape_reacts(k) as u8 | (rules::neighbor_reacts(k) as u8) << 1 }).collect() })
+    V.get_or_init(|| { let tb = t(); (0..tb.block.len()).map(|s| {
+        let k = tb.kind(s as S);
+        // (survival) fluids: liquids react to both, other water-holding states to shape updates (rules::fluid)
+        let liquid = k == crate::kinds::Kind::LiquidBlock;
+        let fl = rules::fluid::has_fluid(s as S);
+        (rules::shape_reacts(k) || fl) as u8 | ((rules::neighbor_reacts(k) || liquid) as u8) << 1 }).collect() })
 }
 fn upd_check() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

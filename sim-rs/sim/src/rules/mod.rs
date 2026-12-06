@@ -13,6 +13,7 @@ use crate::tables::*;
 use crate::world::World;
 
 pub mod basic;
+pub mod fluid;
 pub mod place;
 pub mod redstone;
 pub mod survival;
@@ -134,14 +135,20 @@ pub fn neighbor_reacts(k: crate::kinds::Kind) -> bool {
         | K::ShelfBlock | K::SkullBlock | K::TntBlock | K::TrapDoorBlock | K::WallSkullBlock)
 }
 pub fn update_shape(w: &mut World, s: S, pos: P, dir: Dir, npos: P, ns: S) -> S {
+    if w.survival && fluid::has_fluid(s) {
+        fluid::on_update_shape(w, s, pos, ns);
+        if fluid::is_liquid(s) { return s; }
+    }
     if let Some(r) = redstone::update_shape(w, s, pos, dir, npos, ns) { return r; }
     basic::update_shape(w, s, pos, dir, npos, ns)
 }
 pub fn neighbor_changed(w: &mut World, s: S, pos: P, from_block: u16, moved: bool) {
+    if fluid::is_liquid(s) { if w.survival { fluid::liquid_check(w, s, pos); } return; }
     if redstone::neighbor_changed(w, s, pos, from_block, moved) { return; }
     basic::neighbor_changed(w, s, pos, from_block, moved);
 }
 pub fn on_place(w: &mut World, s: S, pos: P, old: S, moved: bool) {
+    if fluid::is_liquid(s) { if w.survival { fluid::liquid_check(w, s, pos); } return; }
     if redstone::on_place(w, s, pos, old, moved) { return; }
     basic::on_place(w, s, pos, old, moved);
 }
