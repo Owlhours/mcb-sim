@@ -161,6 +161,8 @@ pub struct Mobs {
     pub engage: BTreeMap<String, i64>,
     /// (MCSIM_MOBLOG) one line per event on stderr
     log: bool,
+    /// alive ticks per (dark, loc) as sampled every 5 ticks (MCSIM_MOBSTAT=1 prints them at the end of a run)
+    pub cells: [[i64; 3]; 2],
 }
 
 /// MCSIM_MOBS=1 turns the model on
@@ -177,7 +179,7 @@ impl Mobs {
         let phantom_next = 0;
         let _ = rng.next_u64();
         Mobs { p: Params::load(), rng, mobs: Vec::new(), t: 0, hut, desert, snowy, last_dark: false, was_dead: false, since_rest: 0, phantom_next, poison: Vec::new(),
-            seen: BTreeMap::new(), engage: BTreeMap::new(), log: std::env::var_os("MCSIM_MOBLOG").is_some() }
+            seen: BTreeMap::new(), engage: BTreeMap::new(), log: std::env::var_os("MCSIM_MOBLOG").is_some(), cells: [[0; 3]; 2] }
     }
 
     fn close(&mut self, i: usize, out: &str) {
@@ -225,6 +227,7 @@ impl Mobs {
             let loc = self.loc(w, pl);
             if !dead {
                 let d = dark as usize;
+                self.cells[d][loc] += 5;
                 for ty in 0..self.p.types.len() {
                     let (rate, sr) = (self.p.types[ty].rate[d] * self.p.loc[loc], self.p.types[ty].seen[d]);
                     if self.rng.chance(rate, 5.0) { self.spawn(ty, t); }

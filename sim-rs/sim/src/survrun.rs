@@ -441,6 +441,7 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
     put("min_hp", fmt1(st.min_hp));
     // (mobs.rs with MCSIM_MOBS=1: the model's mobs; else none, as Java with MCB_SURV_NOMOBS)
     let (seen, eng) = bc.w.mobs.as_ref().map(|m| m.columns()).unwrap_or_default();
+    if let (Some(m), Some(_)) = (bc.w.mobs.as_ref(), std::env::var_os("MCSIM_MOBSTAT")) { eprintln!("MOBSTAT cells day hut/sky/roof {:?} dark {:?}", m.cells[0], m.cells[1]); }
     put("mobs_seen", seen);
     put("engagements", eng);
     put("food_eaten", st.food_eaten.to_string());
