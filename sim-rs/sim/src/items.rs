@@ -134,9 +134,24 @@ impl World {
             if e.count == 0 { e.removed = true; self.items[i] = e; continue; }
             if e.pickup_delay > 0 && e.pickup_delay != 32767 { e.pickup_delay -= 1; }
             let old = [floor(e.pos[0]), floor(e.pos[1]), floor(e.pos[2])];
-            let cell = self.get(p(old[0], old[1], old[2]));
-            if t().fluid[cell as usize] { self.unmodelled += 1; }
+            // (survival) Entity.baseTick's updateFluidInteraction (the current pushes), then in water (above 0.1) the
+            // underwater movement (x0.99, rising 5e-4 below 0.06), in lava x0.95 (burning items: not modelled)
+            let mut fluid_h = (0.0f64, 0.0f64);
+            if self.survival {
+                let (tw, tl) = crate::rules::fluid::interaction(self, &e.bb(), e.pos[1] + 0.2125f32 as f64, old[0], old[2]);
+                if tw.height > 0.0 { crate::rules::fluid::apply_current(&tw, &mut e.vel, crate::rules::fluid::WATER_PUSH, false); }
+                if tl.height > 0.0 { crate::rules::fluid::apply_current(&tl, &mut e.vel, crate::rules::fluid::LAVA_PUSH, false); self.unmodelled += 1; }
+                fluid_h = (tw.height, tl.height);
+            } else {
+                let cell = self.get(p(old[0], old[1], old[2]));
+                if t().fluid[cell as usize] { self.unmodelled += 1; }
+            }
+            if fluid_h.0 > 0.1f32 as f64 || fluid_h.1 > 0.1f32 as f64 {
+                let m = if fluid_h.0 > 0.1f32 as f64 { 0.99f32 as f64 } else { 0.95f32 as f64 };
+                e.vel = [e.vel[0] * m, e.vel[1] + if e.vel[1] < 0.06f32 as f64 { 5.0e-4f32 as f64 } else { 0.0 }, e.vel[2] * m];
+            } else {
             e.vel[1] -= 0.04;
+            }
             let hd2 = e.vel[0] * e.vel[0] + e.vel[2] * e.vel[2];
             if !(e.on_ground && !(hd2 > 1.0e-5f32 as f64) && (e.tick_count + e.id) % 4 != 0) {
                 let bb = e.bb();
@@ -158,6 +173,12 @@ impl World {
                 if e.on_ground && e.vel[1] < 0.0 { e.vel[1] *= -0.5; }
             }
             let moved = floor(e.pos[0]) != old[0] || floor(e.pos[1]) != old[1] || floor(e.pos[2]) != old[2];
+            // (survival) ItemEntity.tick's second updateFluidInteraction (after the move: the current once more)
+            if self.survival {
+                let (tw, tl) = crate::rules::fluid::interaction(self, &e.bb(), e.pos[1] + 0.2125f32 as f64, floor(e.pos[0]), floor(e.pos[2]));
+                if tw.height > 0.0 { crate::rules::fluid::apply_current(&tw, &mut e.vel, crate::rules::fluid::WATER_PUSH, false); }
+                if tl.height > 0.0 { crate::rules::fluid::apply_current(&tl, &mut e.vel, crate::rules::fluid::LAVA_PUSH, false); }
+            }
             self.items[i] = e;
             let rate = if moved { 2 } else { 40 };
             if self.items[i].tick_count % rate == 0 && self.items[i].mergable() { self.merge_items(i); }
