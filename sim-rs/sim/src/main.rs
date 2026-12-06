@@ -32,6 +32,8 @@ fn main() {
             }
             println!("tables: {} states in {:.0} ms; sturdyTop differences: {}", tb.n, load_ms, bad);
         }
+        // (survival, world half) the site setup checked against Java rows: survival.rs survsite_main
+        "survsite" => { std::process::exit(survival::survsite_main(&args[2..])); }
         "detect" => {
             // the derailment rules over stored timelines (--timeline / --timeline-dir output)
             for f in &args[2..] {

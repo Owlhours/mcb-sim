@@ -100,6 +100,10 @@ pub struct World {
     /// (survival) weather (ServerLevel weather data)
     pub raining: bool, pub thundering: bool,
     pub rain_time: i32, pub thunder_time: i32, pub clear_weather_time: i32,
+    /// (survival) a terrain world (`World::from_terrain`): absolute coordinates, no virtual flat ground outside the box
+    /// (see `get`); `stone` is what lies below it
+    pub terrain: bool,
+    stone: S,
 }
 
 impl World {
@@ -118,11 +122,33 @@ impl World {
             falling: Vec::new(), entities: Vec::new(), containers: FastMap::default(),
             rng: 0x5DEECE66D, opened_menu: None,
             n_set: 0, n_shape: 0, n_neighbor: 0, n_ticks: 0, unmodelled: 0, items: Vec::new(), drops_on: false, drop_rng: crate::items::LegacyRandom::new(1), next_entity_id: 1000, vib_listeners: 0, player_died: false, rand_draws: 0, level_time: 0, survival: false, day_ticks: 0, raining: false, thundering: false, rain_time: 0, thunder_time: 0, clear_weather_time: 0,
+            terrain: false, stone: tb.default_of("stone"),
         };
         // the ground layer inside the box
         if ground_top >= y0 && ground_top < y0 + ny {
             for z in 0..nz { for x in 0..nx { let i = w.idx(p(x0 + x, ground_top, z0 + z)); w.cells[i] = grass; } }
         }
+        w
+    }
+
+    /// (survival) A world over a terrain snapshot (`survival::SurvSite::load`): `cells` in the World's order (x fastest,
+    /// then z, then y), Java state ids. Outside the box nothing is virtual ground: below it lies stone, above it air, and
+    /// beside it the nearest column of the box goes on (the Java world is real there; the snapshot is box +- reach, so the
+    /// bot's grid is always well inside). Falling blocks are dropped below the world's floor (`ground_top - 4` = -64).
+    pub fn from_terrain(x0: i32, y0: i32, z0: i32, nx: i32, ny: i32, nz: i32, cells: Vec<S>, max_y: i32) -> World {
+        assert_eq!(cells.len(), nx as usize * ny as usize * nz as usize);
+        let mut w = World::new(x0, y0, z0, 0, 0, 0, -60, max_y);
+        w.nx = nx; w.ny = ny; w.nz = nz;
+        w.cells = cells;
+        w.terrain = true;
+        w
+    }
+    /// The same world (cells, kind, outside rule) without any of its pending machinery: for a scratch copy.
+    pub fn copy_cells(&self) -> World {
+        let mut w = World::new(self.x0, self.y0, self.z0, 0, 0, 0, self.ground_top, self.max_y);
+        w.nx = self.nx; w.ny = self.ny; w.nz = self.nz;
+        w.cells = self.cells.clone();
+        w.terrain = self.terrain;
         w
     }
 
@@ -138,7 +164,15 @@ impl World {
     #[inline]
     pub fn get(&self, q: P) -> S {
         if self.inside(q) { return self.cells[self.idx(q)]; }
+        if self.terrain { return self.get_outside_terrain(q); }
         if q.y > self.ground_top { 0 } else if q.y == self.ground_top { self.grass } else if q.y >= self.ground_top - 2 { self.dirt } else if q.y == self.ground_top - 3 { self.bedrock } else { 0 }
+    }
+    #[cold]
+    fn get_outside_terrain(&self, q: P) -> S {
+        if q.y < self.y0 { return self.stone; }
+        if q.y >= self.y0 + self.ny || self.nx == 0 { return 0; }
+        let c = p(q.x.clamp(self.x0, self.x0 + self.nx - 1), q.y, q.z.clamp(self.z0, self.z0 + self.nz - 1));
+        self.cells[self.idx(c)]
     }
     /// Writes a cell without any of the game's side effects (site setup).
     pub fn put_raw(&mut self, q: P, s: S) { if self.inside(q) { let i = self.idx(q); self.cells[i] = s; } }
