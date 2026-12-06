@@ -715,8 +715,8 @@ impl Sim {
                 let shut = cells.iter().all(|&q| { let s = self.w.get(q); s != 0 && !tb.air[s as usize] && !tb.no_collision[s as usize] });
                 let (_, hh) = m.hooks();
                 let hw = self.w.hut_wall.as_mut().unwrap();
-                let nv = *hw.2.get_or_insert(*hh);
-                *hh = if shut { hw.1 } else { nv };
+                let nv = hw.2.get_or_insert_with(|| hh.iter().map(|v| **v).collect()).clone();
+                for (k, v) in hh.into_iter().enumerate() { *v = if shut { hw.1 } else { nv[k] }; }
             }
             m.tick(&mut self.w, &mut self.pl);
             self.w.mobs = Some(m);

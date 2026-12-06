@@ -118,9 +118,9 @@ pub struct World {
     /// (survival, MCSIM_MOBS=1) the statistical mob model (mobs.rs); None otherwise
     pub mobs: Option<Box<crate::mobs::Mobs>>,
     /// (surv2, MCB_HUTNIGHT / MCB_FLEE) the two cells of the hut's doorway the bot walls from inside, and the mob model's
-    /// in-hut hit acceptance with both shut (`hit.hutmult_walled` of the params, 0.0 if absent) and as loaded
-    /// (`hit.hutmult`): `Sim::tick` sets the model's value from the cells before each mob tick
-    pub hut_wall: Option<([crate::geom::P; 2], f64, Option<f64>)>,
+    /// in-hut hit multiplier with both shut (`hit.hutmult_walled` of the params, 0.0 if absent: it replaces
+    /// `reach.<type>[0]`, or the legacy `hit.hutmult` without reach params) and the multipliers as loaded: `Sim::tick` sets the model's value from the cells before each mob tick
+    pub hut_wall: Option<([crate::geom::P; 2], f64, Option<Vec<f64>>)>,
     /// (mobs.rs) a monster is near: beds refuse sleep (BedBlock: monsters within 8 blocks)
     pub monsters_near_bed: bool,
 }

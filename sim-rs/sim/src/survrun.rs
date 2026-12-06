@@ -332,7 +332,7 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
         crate::survival::find_access(&parts.sim.w, &mut c, gx0, gz0, gx1, gz1, site.hut.floor_y);
         c
     };
-    // (surv2, MCSIM_MOBS) the doorway cells MCB_HUTNIGHT / MCB_FLEE wall: the mob model's walled in-hut hit acceptance
+    // (surv2, MCSIM_MOBS) the doorway cells MCB_HUTNIGHT / MCB_FLEE wall: the mob model's walled in-hut hit multiplier
     if r2 && parts.sim.w.mobs.is_some() {
         let h = &site.hut;
         let cells = [p(h.wx(2, 0), h.floor_y, h.wz(2, 0)), p(h.wx(2, 0), h.floor_y + 1, h.wz(2, 0))];
@@ -701,7 +701,8 @@ pub fn surv_main(args: &[String]) -> i32 {
 /// SurvivalRun.DESPAWN: ticks a dropped item lies before it despawns (ItemEntity.LIFETIME)
 const DESPAWN: i64 = 6000;
 
-/// (surv2) the mob model's in-hut hit acceptance with the doorway walled: `hit.hutmult_walled` of the mob params
+/// (surv2) the mob model's in-hut hit multiplier with the doorway walled: `hit.hutmult_walled` of the mob params (a
+/// multiplier of the mob's mean hit rate in place of `reach.<type>[0]`; without reach params it replaces `hit.hutmult`)
 /// (MCSIM_MOBS_PARAMS or data/mobs.tsv), 0.0 if absent (a walled hut keeps zombies out; to be fitted on Java's
 /// HUTNIGHT mobs-on campaigns).
 fn hut_mult_walled() -> f64 {

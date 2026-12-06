@@ -405,7 +405,13 @@ pub fn open_sky(w: &World, x: i32, y: i32, z: i32) -> bool {
 impl Mobs {
     /// (survival round 2, surv2) The hooks the bot side reads and sets: the number of engaging mobs present (they are
     /// round the bot in this model: Client.hostilesNear and SurvivalRun.hostileNear read it, see survrun.rs) and the
-    /// in-hut hit acceptance `hit.hutmult` (MCB_HUTNIGHT's walled doorway sets it to `hit.hutmult_walled` while both door
-    /// cells are shut: sim.rs `Sim::tick`, `World::hut_wall`).
-    pub fn hooks(&mut self) -> (usize, &mut f64) { (self.mobs.len(), &mut self.p.hut_hit) }
+    /// in-hut hit multipliers - `reach.<type>[0]` of every type with reach params, else the legacy `hit.hutmult`.
+    /// MCB_HUTNIGHT's walled doorway sets them to `hit.hutmult_walled` while both door cells are shut (sim.rs
+    /// `Sim::tick`, `World::hut_wall`).
+    pub fn hooks(&mut self) -> (usize, Vec<&mut f64>) {
+        let n = self.mobs.len();
+        let reach = self.p.types.iter().any(|t| !t.reach.is_empty());
+        let v: Vec<&mut f64> = if reach { self.p.types.iter_mut().filter(|t| !t.reach.is_empty()).map(|t| &mut t.reach[0]).collect() } else { vec![&mut self.p.hut_hit] };
+        (n, v)
+    }
 }

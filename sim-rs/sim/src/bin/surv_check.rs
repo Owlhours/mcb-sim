@@ -117,13 +117,15 @@ fn main() {
         for dy in 0..3 { sim.w.set_block(geom::p(px, fy + dy, pz), 0, world::F_CLIENTS); }
         sim.pl.health = 20.0;
     }
-    // (surv2) the walled hut (MCB_HUTNIGHT): while both doorway cells are shut the mob model's in-hut hit acceptance is
-    // hit.hutmult_walled (0 by default); a night in the walled hut with mobs takes no mob damage
+    // (surv2) the walled hut (MCB_HUTNIGHT): while both doorway cells are shut the mob model's in-hut hit multipliers
+    // (reach.<type>[0], or the legacy hit.hutmult) are hit.hutmult_walled (0 by default); a night in the walled hut with mobs takes no mob damage
     {
         let cells = [geom::p(hut.wx(2, 0), hut.floor_y, hut.wz(2, 0)), geom::p(hut.wx(2, 0), hut.floor_y + 1, hut.wz(2, 0))];
-        sim.w.mobs = Some(Box::new(mobs::Mobs::new(0, wseed, (hut.min_x, hut.floor_y - 1, hut.min_z, hut.max_x, hut.floor_y + 3, hut.max_z), "plains")));
+        let m = mobs::Mobs::new(&sim.w, 0, wseed, (hut.min_x, hut.floor_y - 1, hut.min_z, hut.max_x, hut.floor_y + 3, hut.max_z), "plains");
+        sim.w.mobs = Some(Box::new(m));
         sim.w.hut_wall = Some((cells, 0.0, None));
-        let normal = *sim.w.mobs.as_mut().unwrap().hooks().1;
+        let mul = |sim: &mut sim::Sim| sim.w.mobs.as_mut().unwrap().hooks().1.iter().map(|v| **v).collect::<Vec<f64>>();
+        let normal = mul(&mut sim);
         sim.admin_teleport(hut.wx(2, 1) as f64 + 0.5, hut.floor_y as f64, hut.wz(2, 1) as f64 + 0.5);
         sim.pl.food_level = 20; sim.pl.health = 20.0;
         let moss = tables::t().default_of("moss_block");
@@ -132,12 +134,12 @@ fn main() {
         let mut dmg = 0.0f32;
         let mut seen = 0usize;
         for _ in 0..9000 { let h = sim.health(); sim.tick(); seen = seen.max(sim.hostiles_near(16.0) as usize); if sim.health() < h { dmg += h - sim.health(); } }
-        let walled = *sim.w.mobs.as_mut().unwrap().hooks().1;
-        check(walled == 0.0 && dmg == 0.0, format!("a night in the walled hut: in-hut hit acceptance {walled} (open: {normal}), mob damage {dmg}, up to {seen} hostiles near"));
+        let walled = mul(&mut sim);
+        check(walled.iter().all(|&v| v == 0.0) && dmg == 0.0, format!("a night in the walled hut: in-hut hit multipliers {walled:?} (open: {normal:?}), mob damage {dmg}, up to {seen} hostiles near"));
         for &q in &cells { sim.w.set_block(q, 0, world::F_CLIENTS); }
         sim.tick();
-        let open = *sim.w.mobs.as_mut().unwrap().hooks().1;
-        check(open == normal, format!("doorway open again: acceptance {open}"));
+        let open = mul(&mut sim);
+        check(open == normal, format!("doorway open again: multipliers {open:?}"));
         sim.w.mobs = None;
     }
     println!("surv_check: {fails} failed");
