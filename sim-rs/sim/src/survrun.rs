@@ -49,13 +49,15 @@ pub struct Stats {
     /// food items eaten during the current recovery (MCB_RECOVER: not a loss)
     pub rec_eaten: i64,
     pub drops: DropTracker,
+    /// (diagnostic MCSIM_SURVSTAT=1) the round-2 bot counters summed over the segments
+    pub diag: BTreeMap<&'static str, i64>,
 }
 impl Default for Stats {
     fn default() -> Self {
         Stats { ticks: 0, night_ticks: 0, water_ticks: 0, under_ticks: 0, min_air: 300, rain_ticks: 0, swim: 0.0, damage: 0.0, min_hp: 20.0, dmg_by: BTreeMap::new(),
             food_eaten: 0, deaths: 0, resets: 0, items_lost: 0, recovered: 0, causes: Vec::new(), tool_breaks: 0, meals: 0, sleeps: 0, bed_ticks: 0, tool_swaps: 0,
             last_tools: -1, last_hp: -1.0, last_abs: 0.0, last_food: -1, lx: f64::NAN, lz: 0.0, last_dmg: String::new(), last_carried: Vec::new(),
-            hut_nights: 0, torches: 0, flees: 0, flee_ticks: 0, rec_full: 0, rec_part: 0, rec_none: 0, lost_kit: 0, lost_mat: 0, lost_temp: 0, kit_replaced: 0, rec_deaths: 0, rec_ticks: 0, rec_wait: 0, rec_eaten: 0, drops: DropTracker::default() }
+            hut_nights: 0, torches: 0, flees: 0, flee_ticks: 0, rec_full: 0, rec_part: 0, rec_none: 0, lost_kit: 0, lost_mat: 0, lost_temp: 0, kit_replaced: 0, rec_deaths: 0, rec_ticks: 0, rec_wait: 0, rec_eaten: 0, drops: DropTracker::default(), diag: BTreeMap::new() }
     }
 }
 
@@ -355,7 +357,9 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
         }
         placed += b.placed; broken += b.broken; trips += b.trips;
         { let mut st = hook.borrow_mut(); st.meals += b.cl.meals; st.sleeps += b.cl.sleeps; st.bed_ticks += b.cl.night_ticks + b.cl.hut_ticks; st.tool_swaps += b.cl.tool_swaps;
-          st.hut_nights += b.cl.hut_nights; st.torches += b.cl.torches_placed; st.flees += b.cl.flees; st.flee_ticks += b.cl.flee_ticks; }
+          st.hut_nights += b.cl.hut_nights; st.torches += b.cl.torches_placed; st.flees += b.cl.flees; st.flee_ticks += b.cl.flee_ticks;
+          for (k, v) in [("snow_dug", b.cl.snow_dug), ("snow_escapes", b.cl.snow_escapes), ("flood_seals", b.cl.flood_seals), ("flood_seal_fails", b.cl.flood_seal_fails), ("flood_fills", b.cl.flood_fills),
+                         ("flood_fill_fails", b.cl.flood_fill_fails), ("unstrands", b.cl.unstrands), ("unstrand_fails", b.cl.unstrand_fails), ("cell_cleared", b.cl.cell_cleared)] { *st.diag.entry(k).or_insert(0) += v; } }
         let seg_status = b.status.clone();
         seg = seg_out(&b);
         b.cl.after_tick = None;
@@ -487,6 +491,8 @@ pub fn run(site: SurvSite, target: &Target, tick_limit: i64, verbose: bool, orac
     out.extra = format!("{}\t{}\t{}\t{}", seg.removed, seg.loose_out, seg.peak, 0);
     // (diagnostic MCSIM_SURVINV=1: what the bot carries at the end)
     if std::env::var_os("MCSIM_SURVINV").is_some() { eprintln!("SURVINV lying={} drops_on={} free={} {}", bc.w.items.iter().filter(|e| !e.removed).count(), bc.w.drops_on, (0..36).filter(|&i| bc.pl.inv[i].count == 0).count(), carried(&bc).iter().map(|e| format!("{}:{}", tb.items[e.0 as usize].name, e.1)).collect::<Vec<_>>().join(",")); }
+    // (diagnostic MCSIM_SURVSTAT=1: the round-2 bot counters of the main segments)
+    if std::env::var_os("MCSIM_SURVSTAT").is_some() { eprintln!("SURVSTAT {}", st_diag(&st)); }
     // (diagnostic MCSIM_RTSTAT=1: what the random ticks changed)
     if std::env::var_os("MCSIM_RTSTAT").is_some() { if let Some(rt) = bc.w.rt.as_ref() { eprintln!("RTSTAT {}", crate::rules::randomtick::STAT_NAMES.iter().zip(rt.stats.iter()).filter(|(_, &v)| v > 0).map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")); } }
     // (env.tickServer x 5 before the snapshot)
@@ -942,3 +948,5 @@ impl DropTracker {
         self.ents.clear();
     }
 }
+
+fn st_diag(st: &Stats) -> String { st.diag.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ") }
