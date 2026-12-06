@@ -50,6 +50,7 @@ impl Bot {
         self.fd_restock(false);
         if lg { eprintln!("TRIP {} t={} placed={} took={} from={} act={} must={} depot={} stranded={}->{} at={} | {} => {}", self.trips, t0, self.cells_placed, self.ticks - t0, at0, super::nav::act_now(), if mf != 0 { t().items[mf as usize].name.clone() } else { "-".into() }, if mf != 0 { self.in_depot(mf) } else { -1 }, st0, self.stranded, self.rel(self.cx(), self.cy(), self.cz()), inv0, self.inv_line()); }
         self.restocking = false;
+        if self.count(self.scaffold_item) == 0 { self.mi.loose_out += 1; }
     }
 
     /// (candidate "pots") How many of this plant the pots still to fill take (one stack at most).

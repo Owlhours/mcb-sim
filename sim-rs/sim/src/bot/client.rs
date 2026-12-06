@@ -10,6 +10,8 @@ use crate::tables::*;
 /// Client-sites and survival state of the classes (fields of Body .. Builder in Java).
 #[derive(Default)]
 pub struct Cl {
+    /// a runner's hook called after every client tick (Java BotClient.afterTick: SurvivalRun's statistics)
+    pub after_tick: Option<Box<dyn FnMut(&crate::sim::Sim)>>,
     // ---- Body
     /// Body.refusedBreaks, fallBreaksRefused (Rules.ownBlocksOnly / fallDamage), reconciled (Rules.readWorld), climbGaps (Rules.timedClimb)
     pub refused_breaks: i64, pub fall_breaks_refused: i64, pub reconciled: i64, pub climb_gaps: i64,

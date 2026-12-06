@@ -64,6 +64,8 @@ impl Bot {
         self.c.tick();
         // (Grid.outside reads the world live: the world's cell array, wherever it is now)
         if let Some(o) = self.g.outside.as_mut() { o.repoint(&self.c.w); }
+        // (a runner's per-tick hook: Java `client.afterTick`, run at the end of the client tick)
+        if let Some(mut h) = self.cl.after_tick.take() { h(&self.c); self.cl.after_tick = Some(h); }
         self.ticks += 1;
         super::nav::act_tick();
         if let Some((a, b)) = cell_log() {

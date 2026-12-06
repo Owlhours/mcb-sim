@@ -38,11 +38,13 @@ pub struct Grid {
     pub outside: Option<Box<Outside>>,
 }
 
-/// Java `Grid.Outside` as the survival env sets it up (SurvivalRun: `grid.outside`): a cell outside the grid is read from
-/// the world - unloaded columns (outside the world's box sideways, or below it) read as stone, air as 0. The cells are
-/// read live through a pointer to the world's cell array (`World::cells` is never reallocated; the pointer is set
-/// again by `Bot::body_tick` every tick and by whoever replaces the array), as Java reads the live level; Java's
+/// Java `Grid.Outside` as the survival env sets it up (SurvivalRun: `grid.outside` reads the level, air as 0): a cell
+/// outside the grid is read from the world, live, through a pointer to the world's cell array (`World::cells` is never
+/// reallocated; the pointer is set again by `Bot::body_tick` every tick, and by whoever replaces the array). Java's
 /// OUTSIDE_CACHE (one read per cell between two ticks) gives the same answers, since nothing changes in between.
+/// Outside the world's box the rule of the terrain world (`World::get` with `World::terrain`) holds: stone below, air
+/// above, beside it the nearest column of the box. (Java reads the real level there; the box is the build +- 72 or
+/// more, so no read the bot makes gets that far.)
 pub struct Outside {
     pub cells: *const u16,
     pub len: usize,
@@ -55,13 +57,15 @@ impl Outside {
     }
     /// Points at the world's cell array again (same box).
     #[inline]
-    pub fn repoint(&mut self, w: &crate::world::World) { self.cells = w.cells.as_ptr(); self.len = w.cells.len(); }
+    pub fn repoint(&mut self, w: &crate::world::World) { debug_assert!(w.x0 == self.x0 && w.nx == self.nx && w.ny == self.ny); self.cells = w.cells.as_ptr(); self.len = w.cells.len(); }
     #[inline]
     pub fn get(&self, x: i32, y: i32, z: i32) -> u16 {
-        if x < self.x0 || x >= self.x0 + self.nx || z < self.z0 || z >= self.z0 + self.nz || y < self.y0 { return self.stone; }
+        if y < self.y0 { return self.stone; }
         if y >= self.y0 + self.ny { return 0; }
+        let x = x.clamp(self.x0, self.x0 + self.nx - 1);
+        let z = z.clamp(self.z0, self.z0 + self.nz - 1);
         let i = (((y - self.y0) as usize * self.nz as usize) + (z - self.z0) as usize) * self.nx as usize + (x - self.x0) as usize;
-        debug_assert!(i < self.len);
+        assert!(i < self.len);
         let s = unsafe { *self.cells.add(i) };
         if t().air[s as usize] { 0 } else { s }
     }
@@ -277,6 +281,15 @@ impl Grid {
             return if y < self.y0 { self.ground_state } else { 0 };
         }
         self.cur[self.idx(x, y, z)]
+    }
+
+    /// A grid handed from one builder to the next (Java keeps one Grid for a whole survival run and makes a new Builder
+    /// per segment): what a builder kept in the grid's records goes - the scaffold marks (`N_SCAF`: the new builder's
+    /// scaffold set is empty), the search stamps of the cells, the dry pockets. The picture itself (`cur`) stays.
+    pub fn forget_bot(&mut self) {
+        for c in self.pc.iter_mut() { let n = c.nav.get(); c.nav.set(n & !N_SCAF); c.stamp = 0; c.cost = 0; c.parent = -1; c.how = 0; c.pad = 0; }
+        self.dry = Default::default();
+        self.version ^= 0x5bd1_e995_0000_0001;
     }
 
     /// Sets `outside` (Java `grid.outside = ...`) and mirrors it into the padding of `pc`; every cached `stand16` is

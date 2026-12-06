@@ -509,7 +509,7 @@ impl Bot {
 
     pub fn add_scaffold(&mut self, x: i32, y: i32, z: i32) {
         let i = self.g.idx(x, y, z);
-        if self.scaffold.add(i as i32) { self.sd_put(x, y, z); self.fd_put(x, y, z); self.hd_put(x, y, z); if let Some(c) = self.causes.as_mut() { c.put.insert(i as i32, self.ticks); } self.scaf_log.push(i as i32); let c = self.col(x, z); self.scaffold_in_column[c] += 1; self.scaffold_placed += 1; self.g.set_nav_flag(i, super::grid::N_SCAF, true); if self.events.is_some() { let l = format!("{} S+ {}\n", self.ticks, self.rel(x, y, z)); self.ev_write(&l); } }
+        if self.scaffold.add(i as i32) { self.sd_put(x, y, z); self.fd_put(x, y, z); self.hd_put(x, y, z); if let Some(c) = self.causes.as_mut() { c.put.insert(i as i32, self.ticks); } self.scaf_log.push(i as i32); let c = self.col(x, z); self.scaffold_in_column[c] += 1; self.scaffold_placed += 1; if self.scaffold.len() as i64 > self.mi.scaffold_peak { self.mi.scaffold_peak = self.scaffold.len() as i64; } self.g.set_nav_flag(i, super::grid::N_SCAF, true); if self.events.is_some() { let l = format!("{} S+ {}\n", self.ticks, self.rel(x, y, z)); self.ev_write(&l); } }
     }
 
     pub fn break_ticks(&self, state: u16) -> i32 {
