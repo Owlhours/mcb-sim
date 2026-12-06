@@ -613,6 +613,8 @@ impl Sim {
     // ------------------------------------------------------------------ the server's tick (Env.tick / ServerLevel.tick)
     /// Env.tick up to the server tick: complete or idle?
     fn env_begin(&mut self) -> TickKind {
+        // (survival) Env.bootSurvival: skipIdleWorld off - every tick is a complete server tick
+        if self.w.survival { return TickKind::Full; }
         if !self.env.pinned {
             let sec = (floor(self.pl.pos[0]) >> 4, floor(self.pl.pos[1]) >> 4, floor(self.pl.pos[2]) >> 4);
             if self.env.last_section != Some(sec) { self.env.last_section = Some(sec); self.env.force_full = self.env.force_full.max(6); }
