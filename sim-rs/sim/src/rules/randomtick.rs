@@ -170,6 +170,9 @@ pub struct Rt {
     sx0: i32, sy0: i32, sz0: i32, snx: i32, sny: i32, snz: i32,
     /// randomly ticking cells per section (inside the box)
     ticking: Vec<u32>,
+    /// per section, which of its cells hold ticking states (bit (y & 15) << 8 | (z & 15) << 4 | (x & 15)): the random
+    /// tick looks here before it reads the cell (the cells array is large; these stay in cache)
+    bits: Vec<Option<Box<[u64; 64]>>>,
     /// light emitters (position, emission) per section
     emitters: Vec<Vec<(P, u8)>>,
     /// per column (x - x0) + (z - z0) * nx: the lowest y with direct sky (sky light 15 from there up)
@@ -180,6 +183,12 @@ pub struct Rt {
     seen: Vec<u32>, stamp: u32, queue: Vec<P>,
     pub stats: [u64; 16],
     pub stat_box: Option<(P, P)>,
+    /// light answers kept while nothing that light depends on changed near them: key (position, need, darken, sky)
+    /// -> (answer, `light_ver` when found); a section's `sec_ver` is the `light_ver` of its last change of light
+    /// dampening / occlusion / emission or of direct sky
+    light_cache: crate::fasthash::FastMap<u64, (bool, u64)>,
+    light_ver: u64,
+    sec_ver: Vec<u64>,
 }
 
 const SEEN_R: i32 = 16;
@@ -191,33 +200,59 @@ impl Rt {
         let (sx1, sy1, sz1) = ((w.x0 + w.nx - 1).div_euclid(16), (w.y0 + w.ny - 1).div_euclid(16), (w.z0 + w.nz - 1).div_euclid(16));
         let (snx, sny, snz) = (sx1 - sx0 + 1, sy1 - sy0 + 1, sz1 - sz0 + 1);
         let ns = (snx * sny * snz) as usize;
-        let mut rt = Rt { sx0, sy0, sz0, snx, sny, snz, ticking: vec![0; ns], emitters: vec![Vec::new(); ns], sky_top: vec![0; (w.nx * w.nz) as usize], precip,
-            seen: vec![0; (SEEN_W * SEEN_W * SEEN_W) as usize], stamp: 0, queue: Vec::new(), stats: [0; 16], stat_box: None };
+        let mut rt = Rt { sx0, sy0, sz0, snx, sny, snz, ticking: vec![0; ns], bits: vec![None; ns], emitters: vec![Vec::new(); ns], sky_top: vec![0; (w.nx * w.nz) as usize], precip,
+            seen: vec![0; (SEEN_W * SEEN_W * SEEN_W) as usize], stamp: 0, queue: Vec::new(), stats: [0; 16], stat_box: None,
+            light_cache: Default::default(), light_ver: 1, sec_ver: vec![0; ns] };
         let inf = info();
         let mut i = 0usize;
         for y in w.y0..w.y0 + w.ny { for z in w.z0..w.z0 + w.nz { for x in w.x0..w.x0 + w.nx {
             let s = w.cells[i]; i += 1;
-            if inf.ticking[s as usize] { let k = rt.sec(p(x, y, z)); rt.ticking[k] += 1; }
+            if inf.ticking[s as usize] { let k = rt.sec(p(x, y, z)); rt.ticking[k] += 1; rt.set_bit(k, p(x, y, z), true); }
             if inf.emit[s as usize] > 0 { let k = rt.sec(p(x, y, z)); rt.emitters[k].push((p(x, y, z), inf.emit[s as usize])); }
         } } }
         for z in 0..w.nz { for x in 0..w.nx { rt.rescan_column(w, w.x0 + x, w.z0 + z, w.y0 + w.ny - 1); } }
         rt
     }
     #[inline]
+    fn bit_of(q: P) -> usize { (((q.y & 15) << 8) | ((q.z & 15) << 4) | (q.x & 15)) as usize }
+    fn set_bit(&mut self, k: usize, q: P, on: bool) {
+        let b = Self::bit_of(q);
+        let bs = self.bits[k].get_or_insert_with(|| Box::new([0u64; 64]));
+        if on { bs[b >> 6] |= 1 << (b & 63); } else { bs[b >> 6] &= !(1 << (b & 63)); }
+    }
+    fn count_ticking(&mut self, k: usize, q: P, add: bool) {
+        self.set_bit(k, q, add);
+        if add { self.ticking[k] += 1; } else { self.ticking[k] -= 1; }
+    }
+    #[inline]
     fn sec(&self, q: P) -> usize { (((q.y.div_euclid(16) - self.sy0) * self.snz + (q.z.div_euclid(16) - self.sz0)) * self.snx + (q.x.div_euclid(16) - self.sx0)) as usize }
+    /// section index of section coordinates, clamped to the box's sections
+    #[inline]
+    fn sec_c(&self, sx: i32, sy: i32, sz: i32) -> usize {
+        let (x, y, z) = ((sx - self.sx0).clamp(0, self.snx - 1), (sy - self.sy0).clamp(0, self.sny - 1), (sz - self.sz0).clamp(0, self.snz - 1));
+        ((y * self.snz + z) * self.snx + x) as usize
+    }
+    fn bump(&mut self, k: usize) { self.light_ver += 1; self.sec_ver[k] = self.light_ver; }
     #[inline]
     fn col(&self, w: &World, x: i32, z: i32) -> usize { ((z.clamp(w.z0, w.z0 + w.nz - 1) - w.z0) * w.nx + (x.clamp(w.x0, w.x0 + w.nx - 1) - w.x0)) as usize }
     /// The column's sky top again, from the cell at `y` down (the cells above `y` pass the sky straight down)
     fn rescan_column(&mut self, w: &World, x: i32, z: i32, y: i32) {
+        let inf = info();
         let mut yy = (y + 1).min(w.y0 + w.ny);
         let mut upper = w.get(p(x, yy, z));
         while yy > w.y0 {
             let lower = w.get(p(x, yy - 1, z));
-            if damp(lower) != 0 || occludes(upper, lower, DOWN) { break; }
+            if inf.damp[lower as usize] != 0 || inf.occl[upper as usize] & (1 << DOWN) != 0 || inf.occl[lower as usize] & (1 << UP) != 0 { break; }
             upper = lower;
             yy -= 1;
         }
         let c = self.col(w, x, z);
+        let old = self.sky_top[c];
+        if old != yy && !self.sec_ver.is_empty() {
+            // the cells whose direct sky changed: min..max-1 of the old and new tops
+            let (lo, hi) = (old.min(yy), old.max(yy) - 1);
+            for sy in lo.div_euclid(16)..=hi.div_euclid(16) { let k = self.sec_c(x.div_euclid(16), sy, z.div_euclid(16)); self.bump(k); }
+        }
         self.sky_top[c] = yy;
     }
     #[inline]
@@ -247,7 +282,7 @@ pub fn cell_changed(w: &mut World, q: P, old: S, new: S) {
     let inf = info();
     if inf.ticking[old as usize] != inf.ticking[new as usize] {
         let k = rt.sec(q);
-        if inf.ticking[new as usize] { rt.ticking[k] += 1; } else { rt.ticking[k] -= 1; }
+        rt.count_ticking(k, q, inf.ticking[new as usize]);
     }
     let (eo, en) = (inf.emit[old as usize], inf.emit[new as usize]);
     if eo != en {
@@ -255,6 +290,10 @@ pub fn cell_changed(w: &mut World, q: P, old: S, new: S) {
         let v = &mut rt.emitters[k];
         if eo > 0 { if let Some(j) = v.iter().position(|e| e.0 == q) { v.swap_remove(j); } }
         if en > 0 { v.push((q, en)); }
+    }
+    if eo != en || inf.damp[old as usize] != inf.damp[new as usize] || inf.occl[old as usize] != inf.occl[new as usize] {
+        let k = rt.sec(q);
+        rt.bump(k);
     }
     if inf.damp[old as usize] != inf.damp[new as usize] || inf.occl[old as usize] != inf.occl[new as usize] {
         let c = rt.col(w, q.x, q.z);
@@ -270,15 +309,44 @@ impl World {
     /// (getBrightness(LightLayer.BLOCK, pos)).
     pub fn light_at_least(&mut self, q: P, need: i32, darken: i32, sky: bool) -> bool {
         let Some(mut rt) = self.rt.take() else { return false };
-        let r = light_query(self, &mut rt, q, need, darken, sky);
+        // (a kept answer holds while no section within the reach 15 - need of q changed: the search and the emitters
+        // it can see lie within that box, and so do the cells whose direct sky it reads)
+        let key = ((q.x as u64 & 0x3FFFFF) << 42) | ((q.z as u64 & 0x3FFFFF) << 20) | ((q.y as u64 & 0x7FF) << 9) | ((need.clamp(0, 15) as u64) << 5)
+            | ((darken.clamp(0, 15) as u64) << 1) | sky as u64;
+        let r = match rt.light_cache.get(&key) {
+            Some(&(ans, v)) if light_cache_valid(&rt, q, need, v) => ans,
+            _ => {
+                let ans = light_query(self, &mut rt, q, need, darken, sky);
+                if rt.light_cache.len() > 1 << 20 { rt.light_cache.clear(); }
+                let v = rt.light_ver;
+                rt.light_cache.insert(key, (ans, v));
+                ans
+            }
+        };
         self.rt = Some(rt);
         r
     }
 }
 
+fn light_cache_valid(rt: &Rt, q: P, need: i32, v: u64) -> bool {
+    let r = (15 - need).max(1);
+    let (a, b) = (q.off(-r, -r, -r), q.off(r, r, r));
+    let (sx0, sy0, sz0) = (a.x.div_euclid(16).max(rt.sx0), a.y.div_euclid(16).max(rt.sy0), a.z.div_euclid(16).max(rt.sz0));
+    let (sx1, sy1, sz1) = (b.x.div_euclid(16).min(rt.sx0 + rt.snx - 1), b.y.div_euclid(16).min(rt.sy0 + rt.sny - 1), b.z.div_euclid(16).min(rt.sz0 + rt.snz - 1));
+    // (a box beyond the grid of sections: the clamped edge sections stand for it, as the world's outside does)
+    let (sx0, sy0, sz0) = (sx0.min(rt.sx0 + rt.snx - 1), sy0.min(rt.sy0 + rt.sny - 1), sz0.min(rt.sz0 + rt.snz - 1));
+    let (sx1, sy1, sz1) = (sx1.max(rt.sx0), sy1.max(rt.sy0), sz1.max(rt.sz0));
+    for sy in sy0..=sy1 { for sz in sz0..=sz1 { for sx in sx0..=sx1 {
+        if rt.sec_ver[rt.sec_c(sx, sy, sz)] > v { return false; }
+    } } }
+    true
+}
+
 fn light_query(w: &World, rt: &mut Rt, q: P, need: i32, darken: i32, sky: bool) -> bool {
     if need <= 0 { return true; }
     let inf = info();
+    let damp = |s: S| inf.damp[s as usize];
+    let occludes = |from: S, to: S, d: Dir| inf.occl[from as usize] & (1 << d) != 0 || inf.occl[to as usize] & (1 << opposite(d)) != 0;
     let sq = w.get(q);
     if inf.emit[sq as usize] as i32 >= need { return true; }
     let sky_d = if sky { 15 - darken - need } else { -1 };
@@ -362,19 +430,22 @@ impl World {
     pub fn random_ticks(&mut self) {
         if self.nx == 0 { return; }
         if self.rt.is_none() { start(self, ""); }
-        let rt = self.rt.as_ref().unwrap();
-        let (sx0, sy0, sz0, snx, sny, snz) = (rt.sx0, rt.sy0, rt.sz0, rt.snx, rt.sny, rt.snz);
+        let inf = info();
+        let (sx0, sy0, sz0, snx, sny, snz) = { let rt = self.rt.as_ref().unwrap(); (rt.sx0, rt.sy0, rt.sz0, rt.snx, rt.sny, rt.snz) };
         for cx in 0..snx { for cz in 0..snz { for cy in 0..sny {
             let k = ((cy * snz + cz) * snx + cx) as usize;
             if self.rt.as_ref().unwrap().ticking[k] == 0 { continue; }
             let (bx, by, bz) = ((sx0 + cx) * 16, (sy0 + cy) * 16, (sz0 + cz) * 16);
             for _ in 0..3 {
                 self.rand_value = self.rand_value.wrapping_mul(3).wrapping_add(1013904223);
-                let v = self.rand_value >> 2;
-                let q = p(bx + (v & 15), by + (v >> 16 & 15), bz + (v >> 8 & 15));
+                let r = self.rand_value >> 2;
+                let q = p(bx + (r & 15), by + (r >> 16 & 15), bz + (r >> 8 & 15));
+                // (a cell whose state does not tick: nothing to do - the bits say so without reading the cell)
+                let b = Rt::bit_of(q);
+                match &self.rt.as_ref().unwrap().bits[k] { Some(bs) if bs[b >> 6] & (1 << (b & 63)) != 0 => {}, _ => continue }
                 if !self.inside(q) { continue; }
                 let s = self.get(q);
-                let a = info().act[s as usize];
+                let a = inf.act[s as usize];
                 if a != 0 { self.random_tick(a, s, q); }
             }
         } } }
