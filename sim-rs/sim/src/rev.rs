@@ -17,7 +17,9 @@ pub struct Rev {
     pub name: &'static str,
     /// The Java commits after `covertour` (= MCB Builder 7250ad0 / eb9b62d, where the bot moved to its own repository):
     /// 0 = covertour, 1 = `qimprove` (7dc6b91), 2 = `q3c` (28fdee8), 3 = `sl` (a42b682: + leftovers + scaffold), 4 = `m0`
-    /// (7218257: + climb, descent, bridging, gaps, onmove, determinism, HANGGUARD), 5 = `micro` (4f45fa8 / dfdcf6c: GAP on).
+    /// (7218257: + climb, descent, bridging, gaps, onmove, determinism, HANGGUARD), 5 = `micro` (4f45fa8 / dfdcf6c: GAP on),
+    /// 6 = `surv` (7255be7, MCB Builder branch `survival`, round 1: trace hooks, the survival switches STRAYBOX EAT TOOLS
+    /// SLEEP LAVAGUARD SNOWGUARD CLEARSTOCK SWIM - all off unless set, so a depot run is `micro`'s - and Supplies.keep).
     /// The switches these commits brought are in `sw.rs` (`Sw.env` defaults by stage).
     pub stage: u8,
     /// at or after 2d9a193 (a's master of 2026-11-13: remembered ways out, hazards, last-resort placements, end game)
@@ -148,12 +150,12 @@ pub struct Rev {
 
 static REV: OnceLock<Rev> = OnceLock::new();
 
-pub const NAMES: [&str; 32] = ["f6b21f4", "2d9a193", "mend", "orphan", "close", "chain", "careful", "fewfloat", "escape", "askonce", "plankeep", "thoughtway", "repair", "ropefar", "excavate", "minefence", "lastbreak", "samefail", "weblate", "nearclean", "hungtower", "magmasneak", "nostrand", "dearbreak", "nostand", "walkway", "covertour", "qimprove", "q3c", "sl", "m0", "micro"];
+pub const NAMES: [&str; 33] = ["f6b21f4", "2d9a193", "mend", "orphan", "close", "chain", "careful", "fewfloat", "escape", "askonce", "plankeep", "thoughtway", "repair", "ropefar", "excavate", "minefence", "lastbreak", "samefail", "weblate", "nearclean", "hungtower", "magmasneak", "nostrand", "dearbreak", "nostand", "walkway", "covertour", "qimprove", "q3c", "sl", "m0", "micro", "surv"];
 
 fn make(name: &str) -> Rev {
     // (the revisions after covertour have every flag of covertour; what they change is in sw.rs, by stage)
     let (stage, sname): (u8, &'static str) = match name { "qimprove" | "7dc6b91" => (1, "qimprove"), "q3c" | "28fdee8" => (2, "q3c"), "sl" | "a42b682" => (3, "sl"),
-        "m0" | "7218257" => (4, "m0"), "micro" | "4f45fa8" | "dfdcf6c" | "latest" => (5, "micro"), _ => (0, "") };
+        "m0" | "7218257" => (4, "m0"), "micro" | "4f45fa8" | "dfdcf6c" => (5, "micro"), "surv" | "7255be7" | "latest" => (6, "surv"), _ => (0, "") };
     if stage > 0 { let mut r = make("covertour"); r.stage = stage; r.name = sname; return r; }
     let on = |v: &str| std::env::var_os(v).is_none();
     match name {

@@ -367,6 +367,7 @@ impl Bot {
     }
 
     pub fn search(&mut self, x: i32, y: i32, z: i32, max_expand: i32) -> bool {
+        self.care_hook();
         if !self.c.on_ground() { self.settle(); }
         self.nav.start_h = self.start_h_now();
         self.nav.towers_on = self.have_tower && !self.towers_off && !self.no_scaffold_nav;

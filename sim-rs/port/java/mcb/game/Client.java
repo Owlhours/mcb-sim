@@ -109,6 +109,18 @@ public interface Client {
     default void forceHit(Hit h) { throw new UnsupportedOperationException("forceHit"); }
     /** (cheat ladder) Interaction range in blocks. */
     default void setReach(double r) { }
+    /** (survival) Food level 0..20 (20 where hunger does not exist). */
+    default int food() { return 20; }
+    /** (survival) The overworld's time of day, 0..23999 (6000 = noon where time does not pass). */
+    default long dayTime() { return 6000; }
+    /** (survival) Thundering (beds work by day then). */
+    default boolean thunder() { return false; }
+    /** (survival) The player is asleep in a bed. */
+    default boolean sleeping() { return false; }
+    /** (survival) The player is using an item (eating). */
+    default boolean usingItem() { return false; }
+    /** (survival) A use click that hits no block uses the held item (eating, drinking, throwing); off by default. */
+    default void allowItemUse(boolean on) { }
     /** What the bot is doing, for a status display. */
     default void note(String what) { }
 }

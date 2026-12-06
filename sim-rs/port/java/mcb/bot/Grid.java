@@ -21,10 +21,16 @@ public final class Grid {
     /** (MCB client) A grid with explicit bounds (x0 .. x0+nx-1, oy-1 .. oy-2+ny, z0 .. z0+nz-1) that must hold the target box;
      *  {@code flatGround} fills the bottom layer with ground (the headless runs); without it the caller fills {@link #cur}. */
     public Grid(int ox, int oy, int oz, int sx, int sy, int sz, char[] target, int x0, int z0, int nx, int nz, int ny, int groundState, boolean flatGround) {
+        this(ox, oy, oz, sx, sy, sz, target, x0, oy - 1, z0, nx, nz, ny, groundState, flatGround);
+    }
+
+    /** (survival env) As above, with the bottom layer at y0 (&lt;= oy - 1: natural terrain below the build's floor);
+     *  the grid covers y0 .. y0+ny-1. */
+    public Grid(int ox, int oy, int oz, int sx, int sy, int sz, char[] target, int x0, int y0, int z0, int nx, int nz, int ny, int groundState, boolean flatGround) {
         this.ox = ox; this.oy = oy; this.oz = oz; this.sx = sx; this.sy = sy; this.sz = sz;
-        this.x0 = x0; this.z0 = z0; this.y0 = oy - 1;
+        this.x0 = x0; this.z0 = z0; this.y0 = y0;
         this.nx = nx; this.nz = nz; this.ny = ny;
-        if (ox < x0 || oz < z0 || ox + sx > x0 + nx || oz + sz > z0 + nz || sy + 1 > ny) throw new IllegalArgumentException("grid does not hold the box");
+        if (ox < x0 || oz < z0 || ox + sx > x0 + nx || oz + sz > z0 + nz || y0 > oy - 1 || oy + sy > y0 + ny) throw new IllegalArgumentException("grid does not hold the box");
         long vol = (long) nx * ny * nz;
         if (vol > Integer.MAX_VALUE - 16) throw new IllegalArgumentException("site too large");
         cur = new char[(int) vol];
@@ -124,6 +130,9 @@ public final class Grid {
     public int stand16(int x, int y, int z) {
         int a = get(x, y, z), b = get(x, y - 1, z);
         if (X_HAZ && (StateInfo.hazard[a] || StateInfo.hazard[b])) return -1;   // (a lit campfire, magma, cactus ...: it would hurt)
+        if (LAVA_MARGIN && lavaNear(x, y, z)) return -1;
+        // (survival) SWIM: no wading along the bottom with the head under water
+        if (SWIM && StateInfo.water[a] && StateInfo.water[get(x, y + 1, z)]) return -1;
         int h;
         int ta = colTopS(a);
         if (hangFloor && hangPiece(a)) {
@@ -148,6 +157,28 @@ public final class Grid {
             if (!StateInfo.walkThrough[s2] && 32 + StateInfo.anyBottom[s2] < top) return -1;
         }
         return h;
+    }
+
+    /** (survival) MCB_LAVAGUARD: no stand with lava beside the feet, the head or the floor (a step, a knock-back or a
+     *  flow away from burning). */
+    static final boolean LAVA_MARGIN = Sw.env("MCB_LAVAGUARD") != null;
+    boolean lavaNear(int x, int y, int z) {
+        for (int dy = -1; dy <= 1; dy++) {
+            if (StateInfo.lava[get(x, y + dy, z)]) return true;
+            if (StateInfo.lava[get(x + 1, y + dy, z)] || StateInfo.lava[get(x - 1, y + dy, z)] || StateInfo.lava[get(x, y + dy, z + 1)] || StateInfo.lava[get(x, y + dy, z - 1)]) return true;
+        }
+        return false;
+    }
+
+    /** (survival) MCB_SWIM: water is swum through at its surface (Nav.SWIM). */
+    public static final boolean SWIM = Sw.env("MCB_SWIM") != null;
+    /** (SWIM) A cell to swim in at the surface: water in it, air (no water, nothing solid) above, nowhere to wade. */
+    public boolean swimCell(int x, int y, int z) {
+        int a = get(x, y, z);
+        if (!StateInfo.water[a]) return false;
+        int b = get(x, y + 1, z);
+        if (StateInfo.water[b] || !StateInfo.walkThrough[b] || StateInfo.lava[b]) return false;
+        return stand16(x, y, z) < 0 && !(LAVA_MARGIN && lavaNear(x, y, z));
     }
 
     public boolean passable(int x, int y, int z) { return StateInfo.walkThrough[get(x, y, z)]; }

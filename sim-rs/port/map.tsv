@@ -100,24 +100,24 @@ Body.fallTag()	-	diagnostics only (counters, profiles, log text)
 Body.descentStats()	-	diagnostics only (counters, profiles, log text)
 Body.descentCounters()	-	diagnostics only (counters, profiles, log text)
 Body.trackFall()	-	diagnostics only (counters, profiles, log text)
-Body.refreshFromWorld()	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Body.readCells(int,int,int,int,int,int)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Body.refreshFromWorld()	sim/src/bot/client.rs::refresh_from_world	Rules.readWorld (client sites)
+Body.readCells(int,int,int,int,int,int)	sim/src/bot/client.rs::read_cells	Rules.readWorld (client sites)
 Body.walkTick(int[],int,int,float,boolean,boolean,boolean,boolean)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 Body.keysLookingAway(float,float,float,boolean,boolean,boolean,boolean)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 Body.kindOf(int[],int)	-	diagnostics only (counters, profiles, log text)
-Body.nearTouch(double,double,boolean,boolean,int)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Body.nearTouch(double,double,boolean,boolean,int)	sim/src/bot/client.rs::near_touch	Rules.timedClimb (client sites)
 Body.gateOk(int,int,int,int,int)	sim/src/bot/mi.rs::gate_ok	GATE_PLACE
 Body.airClick(int,int,int,int,double,double,double,boolean,Click)	-	cheat ladder only (MCB_CHEAT, refused)
-Body.mayBreak(int,int,int)	-	Rules.ownBlocksOnly: client sites only
-Body.dangerousBreak(int,int,int)	-	fall damage rules only (client); the depot has none
-BuildState.standX(Stock)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-BuildState.standY(Stock)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-BuildState.standZ(Stock)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-BuildState.lookX(Stock)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-BuildState.lookY(Stock)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-BuildState.lookZ(Stock)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-BuildState.dangerousBreak(int,int,int)	-	fall damage rules only (client)
-BuildState.mayBreak(int,int,int)	-	Rules.ownBlocksOnly: client sites only
+Body.mayBreak(int,int,int)	sim/src/bot/client.rs::may_break	Rules.ownBlocksOnly: BuildState.mayBreak overrides it (one Rust function)
+Body.dangerousBreak(int,int,int)	sim/src/bot/client.rs::dangerous_break	Rules.fallDamage: BuildState.dangerousBreak overrides it (one Rust function)
+BuildState.standX(Stock)	sim/src/bot/client.rs::stand_x
+BuildState.standY(Stock)	sim/src/bot/client.rs::stand_y
+BuildState.standZ(Stock)	sim/src/bot/client.rs::stand_z
+BuildState.lookX(Stock)	sim/src/bot/client.rs::look_x
+BuildState.lookY(Stock)	sim/src/bot/client.rs::look_y
+BuildState.lookZ(Stock)	sim/src/bot/client.rs::look_z
+BuildState.dangerousBreak(int,int,int)	sim/src/bot/client.rs::dangerous_break	Rules.fallDamage
+BuildState.mayBreak(int,int,int)	sim/src/bot/client.rs::may_break	Rules.ownBlocksOnly
 BuildState.scafCounters()	-	diagnostics only (counters, profiles, log text)
 BuildState.scafExtra()	-	diagnostics only (counters, profiles, log text)
 BuildState.churnNote(int)	-	diagnostics only (counters, profiles, log text)
@@ -132,13 +132,13 @@ BuildState.climbStats()	-	diagnostics only (counters, profiles, log text)
 BuildState.ownsTemp(int)	-	multibot only (MultiRun)
 BuildState.tbridgeOk(int,int,int)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 BuildState.isCobweb(int)	sim/src/bot/builder.rs	is_blk!(.., "cobweb") inline
-BuildState.switchLoose()	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+BuildState.switchLoose()	sim/src/bot/state.rs::switch_loose	client sites with several loose kinds
 Builder.recycleColumns()	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 Builder.scafExtra()	-	diagnostics only (counters, profiles, log text)
-Builder.askLow()	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Builder.clearBox(IntPredicate)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Builder.clearWanted(int)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Builder.clearCell(int)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Builder.askLow()	sim/src/bot/client.rs::ask_low	Builder.shortage is null in every runner the simulator follows: returns at once
+Builder.clearBox(IntPredicate)	sim/src/bot/client.rs::clear_box	client sites (the survival env)
+Builder.clearWanted(int)	sim/src/bot/client.rs::clear_wanted
+Builder.clearCell(int)	sim/src/bot/client.rs::clear_cell
 Builder.tempCount()	-	multibot only (MultiRun)
 Builder.isRestocking()	-	multibot only (MultiRun)
 Builder.dropTemp(int)	-	multibot only (MultiRun)
@@ -176,12 +176,12 @@ Builder.airBelow(int,int,int)	sim/src/bot/scaffolds.rs::air_below	overrides Scaf
 Builder.mvStats()	-	diagnostics only (counters, profiles, log text)
 Builder.colDump(int,int,int)	-	diagnostics only (counters, profiles, log text)
 Builder.cellBuilt(int)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
-Builder.askForLoose(int)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Builder.askForLoose(int)	sim/src/bot/client.rs::ask_for_loose	Builder.shortage is null in every runner the simulator follows: returns at once (the trace hook too)
 Builder.cleanup()	sim/src/bot/scaffolds.rs::cleanup	the override only counts (EG_HOPE refused)
 Builder.undoRope()	sim/src/bot/scaffolds.rs::undo_rope	ROPE_LITTER marker
 Builder.doCell0(int)	sim/src/bot/builder.rs::do_cell_inner
 Builder.planWeighed(int,int,int,Spec)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
-Grid.outsideGet(int,int,int)	-	Grid.outside is the client's real world (null in the headless runs)
+Grid.outsideGet(int,int,int)	sim/src/bot/grid.rs::get	Grid.outside: Outside::get, read live; the OUTSIDE_CACHE gives the same answers
 Grid.standTops()	sim/src/bot/grid.rs
 Grid.colTopS(int)	sim/src/bot/grid.rs
 Grid.anyTopS(int)	sim/src/bot/grid.rs
@@ -189,8 +189,8 @@ Grid.scafTables()	sim/src/bot/grid.rs
 Grid.hangPiece(int)	sim/src/bot/grid.rs
 Grid.scafDistance(int)	sim/src/bot/grid.rs
 Moves.wayOut0(int,int,int,boolean)	sim/src/bot/moves.rs::way_out	PLAN_EXIT refused
-Moves.overBudget()	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Moves.countBuilt(HashMap,HashSet,int,int,int)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Moves.overBudget()	sim/src/bot/client.rs::over_budget	MINE_BUDGET (client sites); returns "any kind over" (the caller only asks isEmpty)
+Moves.countBuilt(HashMap,HashSet,int,int,int)	sim/src/bot/client.rs::count_built	MINE_BUDGET
 Moves.onRopeTop(int)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 Moves.looseCarriedForStay()	sim/src/bot/moves.rs::go_to	inline
 Moves.noteMove(int)	-	diagnostics only (counters, profiles, log text)
@@ -205,7 +205,7 @@ Moves.rideOk(int,int,int)	-	off by default, not ported: mcsim refuses the switch
 Moves.ride(int,int,int)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 Moves.tbridge(int,int,int,int,int,int)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 Nav.dropCost(int)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
-Nav.hangDeep(int,int,int)	-	HANGGUARD: fall-limited (client) searches only
+Nav.hangDeep(int,int,int)	sim/src/bot/nav.rs::hang_deep	HANGGUARD: fall-limited (client) searches only
 Nav.dropKept()	sim/src/bot/nav.rs	the Rust search has these as nav_search / nav_ask / kept searches
 Nav.swapKept(Kept)	sim/src/bot/nav.rs	the Rust search has these as nav_search / nav_ask / kept searches
 Nav.searchKept(int,long,int,int,int,int,int,int,int,CellRule)	sim/src/bot/nav.rs	the Rust search has these as nav_search / nav_ask / kept searches
@@ -236,7 +236,7 @@ Placing.aimGate(int,int,int,int)	sim/src/bot/mi.rs::aim_gate
 Placing.dirOfYaw(double)	sim/src/bot/mi.rs::dir_of_yaw
 Placing.yawOk(double)	sim/src/bot/mi.rs::yaw_ok
 Placing.stanceDirOk(int,int,double,double)	sim/src/bot/mi.rs::stance_dir_ok
-Placing.selfWayDown(int,int,int)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Placing.selfWayDown(int,int,int)	sim/src/bot/client.rs::self_way_down	MINE_BUDGET (client sites)
 Placing.forgetCloseFailed(int)	sim/src/bot/placing.rs	inline (close_failed.remove)
 Placing.reachFromEnd(int,int,int)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 Placing.walkTick(int[],int,int,float,boolean,boolean,boolean,boolean)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
@@ -248,14 +248,14 @@ Placing.omClickable(int,int,int,int,Spec,double,double,double)	-	off by default,
 Placing.oneWayAhead(int)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 Placing.sealsEnd(int,int)	-	off by default, not ported: mcsim refuses the switch (sw.rs)
 Placing.sweepStats()	-	diagnostics only (counters, profiles, log text)
-Rules.headless()	-	the depot rules are the simulator's only rules
-Rules.client(int)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Rules.headless()	sim/src/bot/rules.rs::headless
+Rules.client(int)	sim/src/bot/rules.rs::client
 Scaffolds.around(int,int,int)	-	diagnostics only (counters, profiles, log text)
-Scaffolds.hangsNear(int,int,int)	-	HANGGUARD: client sites only
-Scaffolds.ropeOutside()	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Scaffolds.hangsNear(int,int,int)	sim/src/bot/client.rs::hangs_near	HANGGUARD: client sites only
+Scaffolds.ropeOutside()	sim/src/bot/client.rs::rope_outside	ROPE_OUT (client sites)
 Stances.noteColumn(int,int,int,int)	-	diagnostics only (counters, profiles, log text)
 Supplies.swapIn(Stock,Map)	-	finite supply with a full inventory: counted as unmodelled
-Supplies.isLoose(int)	-	one loose kind on a depot site (scaffold_item)
+Supplies.isLoose(int)	sim/src/bot/mi.rs::is_loose
 Supplies.finiteSupply()	sim/src/bot/mi.rs::finite_supply
 Supplies.lyingAt(int[],int,int,int)	-	item entities not modelled
 Supplies.pickupMode()	sim/src/bot/mi.rs::pickup_mode
@@ -268,16 +268,16 @@ Supplies.collectDrops()	sim/src/bot/mi.rs::collect_drops	item entities not model
 Supplies.collectDrops(int)	sim/src/bot/mi.rs::collect_drops	item entities not modelled (counted)
 Supplies.collectFresh()	sim/src/bot/mi.rs::collect_fresh
 Supplies.collectDrops(int,boolean)	sim/src/bot/mi.rs::collect_drops	item entities not modelled (counted)
-Supplies.pickUpAround(int,int,int,double,long)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Supplies.pickUpAroundClimbing(int,int,int,double,long)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Supplies.lyingAround(int,int,int,double)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Supplies.pickUpAround(int,int,int,double,long,boolean)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Supplies.groundUnder(int,int,int)	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Supplies.carriedItems()	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Supplies.pickUpAround(int,int,int,double,long)	sim/src/bot/client.rs::pick_up_around
+Supplies.pickUpAroundClimbing(int,int,int,double,long)	-	client mod only (after a death, a second try with temporary blocks): no runner the simulator follows calls it
+Supplies.lyingAround(int,int,int,double)	sim/src/bot/client.rs::lying_around
+Supplies.pickUpAround(int,int,int,double,long,boolean)	sim/src/bot/client.rs::pick_up_around_c
+Supplies.groundUnder(int,int,int)	sim/src/bot/client.rs::ground_under
+Supplies.carriedItems()	sim/src/bot/client.rs::carried_items
 Supplies.putBack(Stock,int)	-	multibot only (MultiRun)
 Supplies.invSlot(int)	sim/src/bot/supplies.rs	inline (menu slot arithmetic)
-Supplies.survey()	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
-Supplies.surveyImpl()	-	client sites only (MCB Builder client mod / client env; the depot path never takes it)
+Supplies.survey()	sim/src/bot/client.rs::survey
+Supplies.surveyImpl()	sim/src/bot/client.rs::survey_impl
 Sw.Sw()	-	no instances
 Sw.env(String)	sim/src/sw.rs::env_at
 BuildState.fallTag()	-	diagnostics only (counters, profiles, log text)
@@ -286,3 +286,19 @@ Gap.envOr(String,String)	sim/src/bot/gap.rs::gsw
 Gap.reset()	-	diagnostics only (counters)
 Gap.stats()	-	diagnostics only (counters)
 Gap.stats0()	-	diagnostics only (counters)
+@class	Rules	sim/src/bot/rules.rs
+@ignore	mcb/bot/Trace.java	(MCB_REPLAY trace hooks: diagnostics, they change nothing in the planner; the hooks in the planner are not ported)
+Body.holdTool(int)	sim/src/bot/client.rs::hold_tool	(survival) MCB_TOOLS
+Body.inWaterCell()	-	MCB_SWIM: not ported yet (refused in sw.rs)
+Body.surface()	-	MCB_SWIM: not ported yet (refused in sw.rs)
+Moves.swim(int[],int,int)	-	MCB_SWIM: not ported yet (refused in sw.rs)
+Nav.swimMoves(int,int,int,int,int)	-	MCB_SWIM: not ported yet (refused in sw.rs)
+BuildState.careHook()	sim/src/bot/builder.rs::care_hook	empty in BuildState, Builder overrides it
+Grid.Grid(int,int,int,int,int,int,char[],int,int,int,int,int,int,int,boolean)	sim/src/bot/grid.rs::with_bounds	(survival env) a grid from y0
+Grid.Grid(int,int,int,int,int,int,char[],int,int,int,int,int,int,boolean)	sim/src/bot/grid.rs::with_bounds	(the client mod) y0 = oy - 1
+Sw.defaultNames()	-	MCB_REPLAY only
+Env.bootSurvival(Path,long)	sim/src/survival.rs	the world half (SurvSite::load)
+Env.overworldClock()	-	the game side: World::day_ticks
+Env.clockTicks()	-	the game side: World::day_ticks
+Env.setClockTicks(long)	-	the game side: World::day_ticks
+Env.applySurvivalRules()	sim/src/survival.rs	the world half

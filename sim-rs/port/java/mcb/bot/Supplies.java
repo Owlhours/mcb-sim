@@ -18,6 +18,8 @@ import mcb.game.Oracle;
 
 /** Trips to the supply chests: what to carry for the work ahead, what to put back, in which order to fetch. */
 abstract class Supplies extends Scaffolds {
+    /** (survival env) Items the bot carries for itself (tools, food, the kit): never put back into a chest to make room. */
+    public final java.util.Set<Integer> keep = new java.util.HashSet<>();
     Supplies(Client c, Grid g, Site site, Oracle oracle, Rules rules) { super(c, g, site, oracle, rules); }
 
     int scaffoldTrips, towerTrips, chestLogs;
@@ -426,11 +428,14 @@ abstract class Supplies extends Scaffolds {
     public long restockGuards;
     void restock(int fromLayer) {
         restocking = true;
+        if (Trace.sink != null) Trace.sink.event(ticks, "restock_start", Trace.NO, 0, 0, "carried temp " + count(scaffoldItem) + "/" + count(towerItem) + (mustFetch != mcb.build.ItemInfo.NONE ? ", for " + mcb.build.ItemInfo.name(mustFetch) : ""));
         try {
             restock0(fromLayer);
         } finally {
             restocking = false;
         }
+        if (Trace.sink != null) Trace.sink.event(ticks, "restock_end", Trace.NO, 0, 0, "carried temp " + count(scaffoldItem) + "/" + count(towerItem) + (stranded ? ", stranded" : ""));
+        if (Trace.sink != null && count(scaffoldItem) == 0) Trace.sink.event(ticks, "out_of_temp", Trace.NO, 0, 0, "no loose blocks after restock");
         if (verbose) log("after restock: " + inventorySummary());
         if (count(scaffoldItem) == 0) looseOut++;
         if (verbose && count(scaffoldItem) == 0) {
@@ -683,6 +688,7 @@ abstract class Supplies extends Scaffolds {
             for (int inv = 0; inv < 36 && !tidied; inv++) {
                 Stack st = c.inventorySlot(inv);
                 if (st.isEmpty()) continue;
+                if (keep.contains(st.getItem())) continue;
                 Integer want = need.get(st.getItem());
                 if (want != null && count(st.getItem()) - st.getCount() < want) continue;
                 int menuSlot = invSlot(inv);
@@ -694,7 +700,7 @@ abstract class Supplies extends Scaffolds {
             }
             // still crowded (the chest took nothing more)? then the tidying goes on at the next chest
             int unneeded = 0;
-            for (int inv = 0; inv < 36; inv++) { Stack st = c.inventorySlot(inv); if (!st.isEmpty() && !need.containsKey(st.getItem())) unneeded++; }
+            for (int inv = 0; inv < 36; inv++) { Stack st = c.inventorySlot(inv); if (!st.isEmpty() && !need.containsKey(st.getItem()) && !keep.contains(st.getItem())) unneeded++; }
             tidied = unneeded == 0 || freeSlots() >= 6;
             // everything on the list that this chest holds
             for (int j = k; j < todo.size(); j++) {
@@ -719,7 +725,7 @@ abstract class Supplies extends Scaffolds {
                     int victim = -1, worst = order.indexOf(s.item);
                     for (int inv = 0; inv < 36; inv++) {
                         Stack st = c.inventorySlot(inv);
-                        if (st.isEmpty() || st.getItem() == scaffoldItem || st.getItem() == towerItem) continue;
+                        if (st.isEmpty() || st.getItem() == scaffoldItem || st.getItem() == towerItem || keep.contains(st.getItem())) continue;
                         int pr = order.indexOf(st.getItem());
                         if (pr < 0) pr = Integer.MAX_VALUE;
                         if (pr > worst) { worst = pr; victim = inv; }

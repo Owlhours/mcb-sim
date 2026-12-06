@@ -1141,6 +1141,7 @@ impl Bot {
     /// Hurt (a magma floor, a brush with a campfire): get off whatever does it and wait until the damage has mended
     /// (the world is peaceful: health comes back by itself).
     pub(super) fn guard_health(&mut self) { let _tg = super::nav::tag("guard_health");
+        { let sw = crate::sw::sw(); if sw.eat || sw.sleep { self.survival_care(); } }
         if self.c.pl.health >= 10.0 || self.c.pl.health <= 0.0 { return; }
         self.retreats += 1;
         if self.verbose && self.retreats <= 5 { self.log(&format!("hurt (health {:?}): stepping aside to recover", self.c.pl.health)); }
@@ -1465,6 +1466,9 @@ impl Bot {
             if w == 0 || self.scaffold.contains(i) { continue; }
             let (x, y, z) = (self.g.x_of(iu), self.g.y_of(iu), self.g.z_of(iu));
             if y < self.g.oy { continue; }
+            // (survival) STRAY_BOX: outside the box a change the bot did not make is the world's own (leaves updating
+            // their distance, vines growing, snow): not the bot's to take down
+            if crate::sw::sw().stray_box && !self.g.in_box(x, y, z) { continue; }
             let tg = self.g.tgt[iu];
             let wrong = !tb.technical[w as usize] && !tb.secondary[w as usize]
                 && (if tg == 0 { !self.is_supply_chest(x, y, z) } else { !same_kind(w, tg) && !same_family(w, tg) && w != self.spec(tg).first });
@@ -1476,5 +1480,83 @@ impl Bot {
             let c = self.col(x, z);
             self.scaffold_in_column[c] += 1;
         }
+    }
+}
+
+// ------------------------------------------------------------------ (survival) eating, tools, the night (7255be7)
+impl Bot {
+    /// (survival) Builder.careNow: what the runner calls after a respawn - eat / sleep if due.
+    pub fn care_now(&mut self) { let sw = crate::sw::sw(); if sw.eat || sw.sleep { self.survival_care(); } }
+
+    /// (SLEEP) Builder.careHook (BuildState.careHook, empty there): from every route search - at nightfall, once a night,
+    /// when standing on the ground and not on a rope of temporary blocks, the trip to the bed.
+    pub fn care_hook(&mut self) {
+        if !crate::sw::sw().sleep || self.cl.in_care || self.cl.bed.is_none() { return; }
+        if !self.night() { self.cl.night_done = false; return; }
+        if self.cl.night_done || !self.c.on_ground() || !self.rope.is_empty() { return; }
+        self.survival_care();
+    }
+
+    /// Builder.survivalCare (an OutOfTime inside leaves `in_care` set: the run's segment is over then, and its bot with it)
+    pub fn survival_care(&mut self) {
+        if self.c.dead() || self.cl.in_care { return; }
+        self.cl.in_care = true;
+        self.survival_care0();
+        self.cl.in_care = false;
+    }
+    fn survival_care0(&mut self) {
+        let sw = crate::sw::sw();
+        if sw.eat && !self.cl.foods.is_empty() && (self.c.food() <= 14 || (self.c.food() < 20 && self.c.health() < 14.0)) { self.eat(); }
+        if sw.sleep && self.cl.bed.is_some() && self.night() && !self.cl.night_done { self.cl.night_done = true; self.sleep_trip(); }
+        if sw.sleep && !self.night() { self.cl.night_done = false; }
+    }
+
+    /// Builder.night: dark outside (day time 12542 .. 23459) or thundering.
+    pub fn night(&self) -> bool { let t = self.c.day_time(); (12542..23460).contains(&t) || self.c.thunder() }
+
+    /// (EAT) Builder.eat: the first food carried, in hand, eaten looking straight up (the use click hits no block).
+    pub fn eat(&mut self) {
+        let mut food: i32 = -1;
+        let mut i = 0;
+        while i < 36 && food < 0 { let s = self.c.pl.inv[i]; if s.count > 0 && self.cl.foods.contains(&s.item) { food = s.item as i32; } i += 1; }
+        if food < 0 || !self.c.on_ground() || !self.hold(food as u16) { return; }
+        self.cl.meals += 1;
+        let before = self.c.food();
+        self.c.release_keys();
+        self.c.allow_item_use(true);
+        let yaw = self.c.yaw();
+        self.c.look(yaw, -90.0);
+        self.c.hold_use(true);
+        let mut t = 0;
+        while t < 45 && self.c.food() <= before && !self.c.dead() { self.tick(); t += 1; }
+        self.c.hold_use(false);
+        self.tick();
+        self.c.allow_item_use(false);
+    }
+
+    /// (SLEEP) Builder.sleepTrip: to the bed (after taking its own way down); sleeps, or waits beside it until morning.
+    pub fn sleep_trip(&mut self) {
+        if !self.rope.is_empty() { self.undo_rope(); }
+        let bed = self.cl.bed.unwrap();
+        let (sx, sy, sz) = (bed[3], bed[4], bed[5]);
+        let t0 = self.ticks;
+        if !(self.cx() == sx && self.cy() == sy && self.cz() == sz) && !(self.search(sx, sy, sz, 20000) && self.travel()) {
+            if self.verbose { self.log("night: no way to the bed"); }
+            return;
+        }
+        let mut tries = 0;
+        while self.night() && !self.c.dead() && tries < 200 {
+            if !self.c.sleeping() {
+                self.look_at(bed[0] as f64 + 0.5, bed[1] as f64 + 0.3, bed[2] as f64 + 0.5);
+                self.tick();
+                self.c.click_use();
+                self.tick();
+            }
+            if self.c.sleeping() { self.cl.sleeps += 1; while self.c.sleeping() && !self.c.dead() { self.tick(); } }
+            else { let mut w = 0; while w < 100 && self.night() { self.tick(); w += 1; } self.cl.night_waits += 1; }
+            if crate::sw::sw().eat && !self.cl.foods.is_empty() && self.c.food() <= 14 { self.eat(); }
+            tries += 1;
+        }
+        self.cl.night_ticks += self.ticks - t0;
     }
 }

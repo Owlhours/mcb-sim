@@ -88,6 +88,12 @@ pub fn huge_vec<T: Clone>(n: usize, v: T) -> Vec<T> {
 }
 
 const UNKNOWN: i8 = -2;
+
+thread_local! {
+    /// (survival) Grid.LAVA_MARGIN (MCB_LAVAGUARD), Grid.SWIM (MCB_SWIM): read on every standing test, so kept at hand
+    static LAVA_MARGIN: bool = crate::sw::sw().lava_guard;
+    static SWIM: bool = crate::sw::sw().swim;
+}
 const UNKNOWN_BITS: u32 = 0xFE;
 
 #[repr(C)]
@@ -205,6 +211,8 @@ fn stand_info() -> &'static Vec<u32> {
                 // (candidate `walkway`) a piece of scaffolding that hangs on its neighbours: its bottom is a thin floor
                 // to whoever comes in from the side or from above
                 | (((tb.scaffolding[s] && val(s as u16, crate::props::P_DISTANCE) != 0 && is_true(s as u16, crate::props::P_BOTTOM)) as u32) << 18)
+                // (survival) StateInfo.lava, StateInfo.water (LAVAGUARD's margin, SWIM)
+                | ((crate::bot::surv::lava(s as u16) as u32) << 19) | ((crate::bot::surv::water(s as u16) as u32) << 20)
         }).collect()
     })
 }
@@ -308,6 +316,7 @@ impl Grid {
         if (old & !0xff) == (new & !0xff) { return; }
         self.version ^= cell_hash(self.cur.len() + pi, (old >> 8) as u16) ^ cell_hash(self.cur.len() + pi, (new >> 8) as u16);
         self.pc[pi].nav.set(new);
+        if LAVA_MARGIN.with(|g| *g) { self.lava_touch(pi); }
         for q in [pi.wrapping_sub(1), pi.wrapping_sub(2), pi + 1] { if q < self.pc.len() { let c = &self.pc[q].nav; c.set((c.get() & !0xff) | UNKNOWN_BITS); } }
         for q in [pi.wrapping_sub(2), pi.wrapping_sub(1), pi, pi + 1] { if q < self.pc.len() { let w = &self.scan[q >> 6]; w.set(w.get() & !(1 << (q & 63))); } }
         for p in self.dry.pockets.iter_mut() { p.live = false; }
@@ -347,6 +356,7 @@ impl Grid {
         // content hash (the same picture gives the same value, however it was reached)
         self.version ^= cell_hash(i, self.cur[i]) ^ cell_hash(i, v);
         if self.dry.nlive != 0 { let sc = (self.pc[pi].nav.get() & N_SCAF != 0) as u32; self.dry_edit(i, self.cur[i] as u32 | sc << 16, v as u32 | sc << 16); }
+        if LAVA_MARGIN.with(|g| *g) && (crate::bot::surv::lava(self.cur[i]) || crate::bot::surv::lava(v)) { self.lava_touch(pi); }
         self.cur[i] = v;
         let c = &self.pc[pi].nav;
         c.set((c.get() & N_KEEP) | nav_bits()[v as usize] | UNKNOWN_BITS);
@@ -476,6 +486,9 @@ impl Grid {
         let si = stand_info();
         let (a, b) = (si[self.get(x, y, z) as usize], si[self.get(x, y - 1, z) as usize]);
         if (a | b) & HAZ != 0 { return -1; }   // (a lit campfire, cactus ...: it would hurt)
+        if LAVA_MARGIN.with(|v| *v) && self.lava_near(x, y, z) { return -1; }
+        // (survival) SWIM: no wading along the bottom with the head under water
+        if SWIM.with(|v| *v) && a & (1 << 20) != 0 && si[self.get(x, y + 1, z) as usize] & (1 << 20) != 0 { return -1; }
         let mut h: i32;
         let ta = (a >> 1 & 31) as i32;
         let tbb = (b >> 1 & 31) as i32;
@@ -509,6 +522,10 @@ impl Grid {
         let si = stand_info();
         let (a, b) = (si[get(x, y, z) as usize], si[get(x, y - 1, z) as usize]);
         if (a | b) & HAZ != 0 { return -1; }   // (a lit campfire, cactus ...: it would hurt)
+        if LAVA_MARGIN.with(|v| *v) {
+            for dy in -1..=1 { for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] { if crate::bot::surv::lava(get(x + dx, y + dy, z + dz)) { return -1; } } }
+        }
+        if SWIM.with(|v| *v) && a & (1 << 20) != 0 && si[get(x, y + 1, z) as usize] & (1 << 20) != 0 { return -1; }
         let mut h: i32;
         let ta = (a >> 1 & 31) as i32;
         let tbb = (b >> 1 & 31) as i32;
@@ -531,6 +548,35 @@ impl Grid {
             if s2 & 1 == 0 && 32 + ((s2 >> 11 & 31) as i32 - 8) < top { return -1; }
         }
         h
+    }
+    /// (survival, LAVAGUARD) Grid.lavaNear: lava beside the feet, the head or the floor, or in them.
+    pub fn lava_near(&self, x: i32, y: i32, z: i32) -> bool {
+        use crate::bot::surv::lava;
+        for dy in -1..=1 {
+            if lava(self.get(x, y + dy, z)) { return true; }
+            if lava(self.get(x + 1, y + dy, z)) || lava(self.get(x - 1, y + dy, z)) || lava(self.get(x, y + dy, z + 1)) || lava(self.get(x, y + dy, z - 1)) { return true; }
+        }
+        false
+    }
+    /// (SWIM) Grid.swimCell: a cell to swim in at the surface - water in it, air (no water, nothing solid) above, nowhere to wade.
+    pub fn swim_cell(&self, x: i32, y: i32, z: i32) -> bool {
+        use crate::bot::surv::{lava, water};
+        let a = self.get(x, y, z);
+        if !water(a) { return false; }
+        let b = self.get(x, y + 1, z);
+        if water(b) || !crate::bot::surv::wt()[b as usize] || lava(b) { return false; }
+        self.stand16(x, y, z) < 0 && !(LAVA_MARGIN.with(|v| *v) && self.lava_near(x, y, z))
+    }
+    /// (LAVAGUARD) a cell that is or was lava changed: the stand cache of the cells whose margin reads it (beside it,
+    /// one level up or down) is forgotten (the cache otherwise only follows the cell's own column).
+    fn lava_touch(&self, pi: usize) {
+        for base in [pi.wrapping_add(self.pxs), pi.wrapping_sub(self.pxs), pi.wrapping_add(self.pzs), pi.wrapping_sub(self.pzs)] {
+            for q in [base.wrapping_sub(1), base, base.wrapping_add(1)] {
+                if q >= self.pc.len() { continue; }
+                let c = &self.pc[q].nav; c.set((c.get() & !0xff) | UNKNOWN_BITS);
+                let w = &self.scan[q >> 6]; w.set(w.get() & !(1 << (q & 63)));
+            }
+        }
     }
     #[inline]
     pub fn passable(&self, x: i32, y: i32, z: i32) -> bool { crate::bot::surv::wt()[self.get(x, y, z) as usize] }

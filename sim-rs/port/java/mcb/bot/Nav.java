@@ -49,6 +49,10 @@ public final class Nav {
     public java.util.function.BooleanSupplier stiltGate;
     /** GAP (gaps experiment, {@link Gap}): a jump straight across open columns onto ground at most one block up. */
     public static final byte GAP = 17;
+    /** (survival) SWIM (MCB_SWIM, Grid.swimCell): a step through water at its surface, into it (from the bank, or a drop of any
+     *  height: water breaks a fall) or out of it onto a bank at most one up. */
+    public static final byte SWIM = 18;
+    public static final int C_SWIM = 14;
     /** Whether gap jumps are offered (Gap.ON; the builder may switch them off for a search). */
     public boolean gapOn = Gap.ON;
     /** Asked once per search: whether gap jumps are allowed just now (BuildState: not in the clean-up). */
@@ -526,6 +530,7 @@ public final class Nav {
             // under a ceiling as if from the floor left the bot there for good)
             int h = virtualStand ? 0 : dug ? Math.max(0, StateInfo.colTop[g.get(x, y - 1, z)] - 16) : s16(x, y, z);
             if (i == start && h < 0 && startH >= 0) h = startH;
+            if (h < 0 && Grid.SWIM && !virtualStand && g.swimCell(x, y, z)) { swimMoves(i, x, y, z, c); continue; }
             if (h < 0 && hangs(x, y, z)) { ladderMoves(i, x, y, z, c); continue; }
             if (h < 0) {
                 for (int ty = y - 1; ty >= g.y0; ty--) {
@@ -580,6 +585,13 @@ public final class Nav {
                     // (relaxed inside)
                 } else if (g.passable(nx, y, nz) && g.passable(nx, y + 1, nz) && headClear(nx, y, nz, h)) {
                     boolean stepDown = false;
+                    // (SWIM) into the water beside or below: the first cell down the column that is not air
+                    if (Grid.SWIM && !virtualStand) {
+                        for (int ty = y; ty >= g.y0 && y - ty <= 40; ty--) {
+                            if (g.swimCell(nx, ty, nz)) { relax(i, nx, ty, nz, c + C_WALK + C_SWIM + (y - ty) / 2 + leave, SWIM); break; }
+                            if (!g.isAir(nx, ty, nz)) break;
+                        }
+                    }
                     // down the column beside: the first level with a floor (stand16 >= 0), a ladder, or something solid
                     int land = landing(nx, y - 1, nz), ty = land >> 2;
                     if ((land & 3) == L_STAND) {
@@ -747,6 +759,17 @@ public final class Nav {
         for (int yy = ty + 1; yy <= y + 1; yy++) if (s16(lx, yy, lz) >= 0) return false;
         int lf = g.get(lx, ty - 1, lz);
         return !(StateInfo.ice[lf] || StateInfo.machine[lf] || StateInfo.hazard[lf] || !(flatTop(lf) || StateInfo.scaffolding[lf]));
+    }
+
+    /** SWIM: from a swim cell: on through the water at the surface, or out onto a bank level with it or one up. */
+    private void swimMoves(int i, int x, int y, int z, int c) {
+        for (int d = 0; d < 4; d++) {
+            int nx = x + DX[d], nz = z + DZ[d];
+            if (!g.in(nx, y, nz)) continue;
+            if (g.swimCell(nx, y, nz)) { relax(i, nx, y, nz, c + C_SWIM, SWIM); continue; }
+            if (s16(nx, y, nz) >= 0 && s16(nx, y, nz) <= 9) { relax(i, nx, y, nz, c + C_SWIM, SWIM); continue; }
+            if (g.passable(x, y + 2, z) && s16(nx, y + 1, nz) == 0) relax(i, nx, y + 1, nz, c + C_SWIM + C_JUMP, SWIM);
+        }
     }
 
     /** GAP: nothing in the cell that would stop, catch, slow or hurt a player flying through it. */

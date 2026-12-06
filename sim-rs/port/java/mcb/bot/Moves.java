@@ -398,6 +398,7 @@ abstract class Moves extends BuildState {
     long unreachableAt = -1;
 
     boolean search(int x, int y, int z, int maxExpand) {
+        careHook();
         if (!c.onGround()) settle();   // (in the air, or sliding down a ladder: wait until standing)
         nav.startH = c.onGround() ? Math.max(0, Math.min(15, (int) Math.round((c.y() - cy()) * 16))) : -1;
         nav.towersOn = haveTower && !towersOff && !noScaffoldNav;
@@ -955,7 +956,7 @@ abstract class Moves extends BuildState {
             noteMove(16);
             boolean ok;
             int[] rk = routeKind();
-            try { ok = travelImpl(); } finally { noteMove(-1); travelTicks += ticks - t0; travels++; if (rk != null) { routeK[rk[0]]++; routeKT[rk[0]] += ticks - t0; routeKP[rk[0]] += rk[1]; } }
+            try { ok = travelImpl(); if (Trace.sink != null) Trace.sink.pathEnd(ticks, ok); } finally { noteMove(-1); travelTicks += ticks - t0; travels++; if (rk != null) { routeK[rk[0]]++; routeKT[rk[0]] += ticks - t0; routeKP[rk[0]] += rk[1]; } }
             if (!ok && tStep >= 1 && tPath != null && tStep * 3 + 2 < tPath.length) {
                 // a step with a loose block (or through one, or breaking something) that did not work from here: not
                 // offered again, or the same route comes up for ever (walking steps see to that themselves)
@@ -1031,6 +1032,7 @@ abstract class Moves extends BuildState {
         for (int k = 1; k < n; k++) if (move[k] == Nav.GAP) { Gap.planned++; }
         if (GAP_PROBE && !nav.gapOn) gapProbe(path, move, n);
         tPath = path; tMove = move;
+        if (Trace.sink != null) Trace.sink.path(ticks, path, move, n);
         while (i < n) {
             byte m = move[i];
             tStep = i;
@@ -1175,6 +1177,21 @@ abstract class Moves extends BuildState {
                     return fail("gap jump " + rel(path[a], path[a + 1], path[a + 2]) + " -> " + rel(path[b], path[b + 1], path[b + 2]) + " pos=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz));
                 }
                 i++;
+            } else if (m == Nav.SWIM) {
+                int j = i;
+                while (j < n && move[j] == Nav.SWIM) j++;
+                String old = enter("swim");
+                boolean sOk;
+                try { sOk = swim(path, i, j); } finally { activity = old; c.releaseKeys(); }
+                if (!sOk) {
+                    int k = Math.max(1, Math.min(n - 1, failedStep));
+                    if (g.in(path[k * 3 - 3], path[k * 3 - 2], path[k * 3 - 1]) && g.in(path[k * 3], path[k * 3 + 1], path[k * 3 + 2]))
+                        nav.blockedEdges.add(Nav.edge(g.idx(path[k * 3 - 3], path[k * 3 - 2], path[k * 3 - 1]), g.idx(path[k * 3], path[k * 3 + 1], path[k * 3 + 2])));
+                    unreachable.clear();
+                    return fail("swim " + rel(path[k * 3 - 3], path[k * 3 - 2], path[k * 3 - 1]) + " -> " + rel(path[k * 3], path[k * 3 + 1], path[k * 3 + 2]) + " pos=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz));
+                }
+                swimSteps += j - i;
+                i = j;
             } else if (m == Nav.DIG) {
                 if (!digDown(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3 + 1])) return fail("dig at " + rel(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2]));
                 i++;
@@ -1224,6 +1241,43 @@ abstract class Moves extends BuildState {
     }
 
     long laddersUsed;
+    public long swimSteps, swimTicks;
+
+    /** (SWIM) Through route cells from..to-1 that the planner reached by swimming: forward with jump held (it keeps the
+     *  head at the surface and lifts the player out over a bank one block up), no sprint; a water cell counts as reached
+     *  when the body is near its middle, a bank cell when standing in it. */
+    boolean swim(int[] path, int from, int to) {
+        long t0 = ticks;
+        try {
+            for (int i = from; i < to; i++) {
+                int wx = path[i * 3], wy = path[i * 3 + 1], wz = path[i * 3 + 2];
+                failedStep = i;
+                boolean water = g.swimCell(wx, wy, wz);
+                boolean lastWater = water && i == to - 1;
+                int budget = 80 + 20 * Math.max(0, Math.abs(cy() - wy));
+                int stuck = 0;
+                double lx = c.x(), lz = c.z();
+                while (true) {
+                    double dx = wx + 0.5 - c.x(), dz = wz + 0.5 - c.z(), dist = Math.sqrt(dx * dx + dz * dz);
+                    if (water && !lastWater && cx() == wx && cz() == wz && dist < 0.45) break;
+                    if (water && lastWater && cx() == wx && cz() == wz && dist < 0.3) break;
+                    if (!water && c.onGround() && cx() == wx && cz() == wz && Math.abs(c.y() - (wy + Math.max(0, g.stand16(wx, wy, wz)) / 16.0)) < 0.05) break;
+                    if (--budget < 0 || c.dead()) return false;
+                    c.look(yawTo(dx, dz), 0f);
+                    boolean fwd = dist > (water ? 0.15 : 0.1);
+                    c.keys(fwd, false, false, false, true, false, false);
+                    tick();
+                    double mv = Math.abs(c.x() - lx) + Math.abs(c.z() - lz);
+                    if (mv < 1e-3) { if (++stuck > 40) return false; } else stuck = 0;
+                    lx = c.x(); lz = c.z();
+                }
+            }
+            // on the bank at the end: let the body come to rest
+            c.releaseKeys();
+            for (int k = 0; k < 10 && c.onGround() && hspeed() > 0.01; k++) tick();
+            return true;
+        } finally { swimTicks += ticks - t0; }
+    }
     static final boolean MVLOG = System.getenv("MCB_MVLOG") != null;
 
     // ------------------------------------------------------------------ GAP (gaps experiment; see Gap)

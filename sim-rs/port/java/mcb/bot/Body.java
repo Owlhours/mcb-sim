@@ -49,10 +49,11 @@ public class Body {
         float hp = c.health();
         if (hp < lastHealth && lastHealth >= 0) { hurts++; Gap.hpLost += lastHealth - hp; if (hurtAt == null) hurtAt = String.format("%.1f,%.1f,%.1f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz); }
         if (hp < lastHealth && lastHealth >= 0) hpLost += lastHealth - hp;
+        if (hp < lastHealth && lastHealth >= 0 && Trace.sink != null) Trace.sink.event(ticks, "hurt", Trace.NO, 0, 0, String.format(java.util.Locale.ROOT, "%.1f -> %.1f", lastHealth, hp));
         lastHealth = hp;
         descentStats();
         trackFall();
-        if (c.dead()) { died = true; Gap.deaths++; throw new OutOfTime(); }
+        if (c.dead()) { died = true; Gap.deaths++; if (Trace.sink != null) Trace.sink.event(ticks, "death", cx(), cy(), cz(), "health " + hp); throw new OutOfTime(); }
         sync();
     }
 
@@ -92,6 +93,7 @@ public class Body {
         else if (!Double.isNaN(airPeak)) {
             double f = airPeak - y;
             if (FALLLOG && f >= 3) System.out.println(String.format("FALL t%d %.2f from %.2f to %.2f at %d,%d hp=%.1f landOn=%s", ticks, f, airPeak - g.oy, y - g.oy, fx - g.ox, fz - g.oz, c.health(), StateInfo.name(g.get(fx, fy - 1, fz))));
+            if (f >= 2 && Trace.sink != null) Trace.sink.event(ticks, "fall", fx, fy, fz, String.format(java.util.Locale.ROOT, "%.2f blocks", f));
             if (f >= 2) { falls2++; fall2Dist += f; if (f > fallMax) fallMax = f; bouncePeak = airPeak; bounceAt = ticks; bounceTag = fallTag(); fallsBy.merge(bounceTag, 1L, Long::sum); } else if (f >= 1) fallsSmall++;
             airPeak = Double.NaN;
         }
@@ -418,12 +420,33 @@ public class Body {
 
     /** Lets the body come to rest (on the ground, not sliding). */
     public void settle() {
+        // (SWIM) in water: come up to the surface (jump held) instead of sinking to the bottom
+        if (Grid.SWIM && inWaterCell()) { surface(); return; }
         // (a bot sneaking at an edge keeps sneaking: letting go would drop it off)
         if (holdSneak) c.keys(false, false, false, false, false, true, false); else c.releaseKeys();
         long t0 = ticks;
         for (int i = 0; i < 40 && !(c.onGround() && hspeed() < 0.003); i++) tick();
         settleTicks += ticks - t0;
     }
+    /** (SWIM) Feet or eyes in a water cell and not standing. */
+    boolean inWaterCell() {
+        if (c.onGround()) return false;
+        int x = cx(), z = cz();
+        return mcb.build.StateInfo.water[g.get(x, cy(), z)] || mcb.build.StateInfo.water[g.get(x, (int) Math.floor(c.eye().y), z)];
+    }
+    /** (SWIM) Hold jump until the body floats in a surface cell (Grid.swimCell) or stands; at most 80 ticks. */
+    void surface() {
+        long t0 = ticks;
+        for (int i = 0; i < 80 && !c.dead(); i++) {
+            if (c.onGround() && hspeed() < 0.003) break;
+            if (g.swimCell(cx(), cy(), cz()) && c.velocity().y > -0.05 && c.velocity().y < 0.08 && i > 3) break;
+            c.keys(false, false, false, false, true, false, false);
+            tick();
+        }
+        c.releaseKeys();
+        surfaceTicks += ticks - t0;
+    }
+    public long surfaceTicks;
     /** (experiment onmove) ticks spent in settle() waiting to stand still */
     public long settleTicks;
 
@@ -701,6 +724,7 @@ public class Body {
         // NO_STAND: not the block the bot stands on, when it would come down where it has no footing (a hopper's rim, a
         // cauldron). The block stays: a temporary one for the clean-up or for a stand beside it.
         if (NO_STAND && noFootingUnder(x, y, z)) return false;
+        if (TOOLS && tools != null) holdTool(before);
         mcb.game.Hit fh = ANYFACE ? forcedBreakHit(x, y, z, ax, ay, az) : null;
         if (fh != null) { anyfaceBreaks++; lookAt(ax, ay, az); c.forceHit(fh); }
         c.clickAttack();
@@ -716,6 +740,19 @@ public class Body {
         c.holdAttack(false);
         tick();
         return g.get(x, y, z) == 0;
+    }
+
+    /** (survival) MCB_TOOLS: break with the kit tool that fits the block (StateInfo.tool), when it is carried. */
+    static final boolean TOOLS = Sw.env("MCB_TOOLS") != null;
+    /** (survival) Item ids of the pickaxe, axe, shovel, hoe and shears (index = StateInfo.tool - 1); null = none. */
+    public int[] tools;
+    public long toolSwaps;
+    void holdTool(int state) {
+        int k = mcb.build.StateInfo.tool[state];
+        if (k <= 0 || k > tools.length) return;
+        int item = tools[k - 1];
+        if (heldItem() == item || count(item) == 0) return;
+        if (hold(item, !c.sneaking() && c.onGround())) toolSwaps++;
     }
 
     /** ANYFACE: the hit for breaking block (x,y,z) at aim point (ax,ay,az): the face is the side of the cell the point is

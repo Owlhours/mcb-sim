@@ -44,6 +44,12 @@ public final class StateInfo {
     public static boolean[] hazard;
     /** Hurts while stood on, but slowly (magma): allowed, with an eye on the bot's health. */
     public static boolean[] hot;
+    /** (survival) lava, source or flowing. */
+    public static boolean[] lava;
+    /** (survival) water one can swim in: water (source or flowing), bubble columns, kelp, seagrass. */
+    public static boolean[] water;
+    /** (survival) Which tool breaks the state fastest: 0 none, 1 pickaxe, 2 axe, 3 shovel, 4 hoe, 5 shears. */
+    public static byte[] tool;
     /** Climbing: 1 = ladder; 2 = a trapdoor that opens by hand, open; 3 = the same, closed in the top half of its cell. */
     public static byte[] rung;
     /** For ladders and trapdoors: 1 + the 2D index of their facing. */
@@ -123,7 +129,7 @@ public final class StateInfo {
         name = new String[n]; blockName = new String[n]; descriptionId = new String[n]; block = new int[n];
         air = new boolean[n]; fluid = new boolean[n]; gravity = new boolean[n]; replaceable = new boolean[n]; fullCube = new boolean[n];
         noCollision = new boolean[n]; scaffolding = new boolean[n]; walkThrough = new boolean[n]; sturdyTop = new boolean[n];
-        doorEdges = new byte[n]; handDoor = new boolean[n]; closedGate = new boolean[n]; hazard = new boolean[n]; hot = new boolean[n];
+        doorEdges = new byte[n]; handDoor = new boolean[n]; closedGate = new boolean[n]; hazard = new boolean[n]; hot = new boolean[n]; lava = new boolean[n]; water = new boolean[n]; tool = new byte[n];
         rung = new byte[n]; rungFacing = new byte[n]; leaves = new boolean[n]; climbable = new boolean[n]; interactive = new boolean[n];
         secondary = new boolean[n]; late = new boolean[n]; technical = new boolean[n];
         dewater = new char[n]; canon = new char[n]; loose = new char[n]; item = new int[n]; itemCount = new byte[n]; contentItem = new int[n];

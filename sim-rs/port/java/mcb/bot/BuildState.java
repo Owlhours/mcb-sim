@@ -167,8 +167,11 @@ abstract class BuildState extends Body {
         bouncesBy.forEach((k, v) -> d.append("bnc_").append(k.replace(' ', '_')).append(':').append(v).append(',')); return descentCounters() + d + "anyfaceClicks:" + anyfaceClicks + ",anyfaceBreaks:" + anyfaceBreaks + ",anyfaceUses:" + anyfaceUses + "," + scafExtra() + climbStats(); }
     String scafExtra() { return ""; }   // (overridden in Builder)
 
+    /** (MCB_REPLAY) the activity last reported to Trace.sink */
+    private String tracedActivity;
     @Override public void tick() {
         super.tick();
+        if (Trace.sink != null && !activity.equals(tracedActivity)) { tracedActivity = activity; Trace.sink.activity(ticks, activity); }
         tickUse.merge(activity, 1L, Long::sum);
         climbTick();
         if (wentDown) downUse.merge(activity, 1L, Long::sum);
@@ -202,7 +205,7 @@ abstract class BuildState extends Body {
         worldEdits++;   // (THOUGHT_WAY: a world-in-thought is the same only while nothing really changes)
         if (exitValid && (StateInfo.air[state] || exitCells.contains(i))) exitValid = false;
         if (StateInfo.air[state] && scaffold.contains(i)) lastTempGone = ticks;   // (PICKUP: its drop is about to land)
-        if (StateInfo.air[state]) { if (scaffold.remove(i)) { scaffoldInColumn[col(x, z)]--; scaffoldRemoved++; churnGone.put(i, ticks); } }
+        if (StateInfo.air[state]) { if (scaffold.remove(i)) { if (Trace.sink != null) Trace.sink.temp(ticks, x, y, z, false); scaffoldInColumn[col(x, z)]--; scaffoldRemoved++; churnGone.put(i, ticks); } }
         else if (appeared.size() < 100000) appeared.add(i);
         // a finished cell that changed again (toggled by a stray click, lost its support ...) is looked at once more
         if (g.tgt[i] != 0 && colNext != null && g.inBox(x, y, z) && colNext[col(x, z)] > y && changedAgain.size() < 100000) changedAgain.add(i);
@@ -223,7 +226,7 @@ abstract class BuildState extends Body {
 
     void addScaffold(int x, int y, int z) {
         if (Plan.TEMPLOG && verbose) tempOrigin.put(g.idx(x, y, z), "t" + ticks + " " + activity + " from " + rel(cx(), cy(), cz()) + " gapAgo=" + (lastGapLand < 0 ? -1 : ticks - lastGapLand) + " mainDone=" + mainDone + " cleaning=" + cleaning);
-        if (scaffold.add(g.idx(x, y, z))) { scaffoldInColumn[col(x, z)]++; scaffoldPlaced++; scafLog.add(g.idx(x, y, z)); if (scaffold.size() > scaffoldPeak) scaffoldPeak = scaffold.size(); churnNote(g.idx(x, y, z)); }
+        if (scaffold.add(g.idx(x, y, z))) { if (Trace.sink != null) Trace.sink.temp(ticks, x, y, z, true); scaffoldInColumn[col(x, z)]++; scaffoldPlaced++; scafLog.add(g.idx(x, y, z)); if (scaffold.size() > scaffoldPeak) scaffoldPeak = scaffold.size(); churnNote(g.idx(x, y, z)); }
     }
 
     // (frugal experiment, diagnostics; read by the headless runner) where temporary pieces come from: purpose (the first
@@ -430,8 +433,12 @@ abstract class BuildState extends Body {
     /** (multibot) Is a temporary block of this bot's own in cell i? */
     public boolean ownsTemp(int i) { return scaffold.contains(i); }
 
+    /** (MCB_REPLAY) the reason given to the last skip() call */
+    String lastSkipWhy = "";
     void skip(int i, String why) {
+        lastSkipWhy = why;
         if (skipped.get(i)) return;
+        if (Trace.sink != null) Trace.sink.event(ticks, "skip", g.xOf(i), g.yOf(i), g.zOf(i), why);
         skipped.set(i);
         skippedCells++;
         skipReasons.merge(why, 1, Integer::sum);
@@ -911,6 +918,8 @@ abstract class BuildState extends Body {
     abstract void spent(int state);
     abstract boolean unstick();
     abstract void guardHealth();
+    /** (survival) Called at the start of every route search (Builder: the night trip). */
+    void careHook() { }
     abstract int mineTicks(int x, int y, int z);
     abstract boolean route(int x, int y, int z, int maxExpand);
     abstract boolean goTo(Stance st);

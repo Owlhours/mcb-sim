@@ -32,6 +32,9 @@ public final class Sw {
         // owner 2026-12-04: gap jumps on by default (gaps worker: client env x0.958 ticks, fewer deaths; depot neutral)
         Map.entry("MCB_GAP", "1"));
 
+    /** (MCB_REPLAY) The names of the switches with a baked-in default. */
+    public static java.util.Set<String> defaultNames() { return DEFAULTS.keySet(); }
+
     /** Like System.getenv, with the baked-in defaults; null = off. */
     public static String env(String name) {
         String v = System.getenv(name);

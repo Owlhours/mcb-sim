@@ -546,6 +546,86 @@ public final class Env {
         return env;
     }
 
+    /**
+     * (survival env, MCB_SURVIVAL) The same headless server, but with the real overworld generator (the NORMAL world
+     * preset, vanilla feature flags) from {@code worldSeed}, structures on, and survival world rules: hard difficulty,
+     * mobs, day/night, weather, hunger, natural regeneration, block drops, fall damage, random ticks (all vanilla
+     * defaults). GameTestServer.create with the FLAT preset swapped for NORMAL (its constructor is private).
+     */
+    public static Env bootSurvival(Path universe, long worldSeed) throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        mcb.mc.BlockFacts.install();
+        if (Files.exists(universe)) {
+            try (var s = Files.walk(universe)) { s.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete()); }
+        }
+        Files.createDirectories(universe);
+        LevelStorageSource.LevelStorageAccess access = LevelStorageSource.createDefault(universe).createAccess("world");
+        PackRepository packs = ServerPacksSource.createPackRepository(access);
+        packs.reload();
+        java.util.List<String> ids = new java.util.ArrayList<>(packs.getAvailableIds());
+        ids.remove("vanilla"); ids.addFirst("vanilla");
+        net.minecraft.world.level.WorldDataConfiguration wdc = new net.minecraft.world.level.WorldDataConfiguration(
+            new net.minecraft.world.level.DataPackConfig(java.util.List.of("vanilla"), java.util.List.of()), net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+        net.minecraft.world.level.LevelSettings settings = new net.minecraft.world.level.LevelSettings("Survival Level", GameType.SURVIVAL,
+            new net.minecraft.world.level.LevelSettings.DifficultySettings(Difficulty.HARD, false, false), false, wdc);
+        net.minecraft.server.WorldLoader.PackConfig pc = new net.minecraft.server.WorldLoader.PackConfig(packs, wdc, false, true);
+        net.minecraft.server.WorldLoader.InitConfig ic = new net.minecraft.server.WorldLoader.InitConfig(pc,
+            net.minecraft.commands.Commands.CommandSelection.DEDICATED, net.minecraft.server.permissions.LevelBasedPermissionSet.OWNER);
+        net.minecraft.world.level.levelgen.WorldOptions opts = new net.minecraft.world.level.levelgen.WorldOptions(worldSeed, true, false);
+        net.minecraft.server.WorldStem stem = net.minecraft.util.Util.blockUntilDone(ex -> net.minecraft.server.WorldLoader.load(ic, ctx -> {
+            net.minecraft.core.Registry<net.minecraft.world.level.dimension.LevelStem> none =
+                new net.minecraft.core.MappedRegistry<>(net.minecraft.core.registries.Registries.LEVEL_STEM, com.mojang.serialization.Lifecycle.stable()).freeze();
+            net.minecraft.world.level.levelgen.WorldDimensions dims = ctx.datapackWorldgen().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_PRESET)
+                .getOrThrow(net.minecraft.world.level.levelgen.presets.WorldPresets.NORMAL).value().createWorldDimensions();
+            net.minecraft.world.level.levelgen.WorldDimensions.Complete c = dims.bake(none);
+            net.minecraft.world.level.storage.PrimaryLevelData ld = new net.minecraft.world.level.storage.PrimaryLevelData(settings, c.specialWorldProperty(), c.lifecycle());
+            return new net.minecraft.server.WorldLoader.DataLoadOutput<>(new net.minecraft.world.level.storage.LevelDataAndDimensions.WorldDataAndGenSettings(ld,
+                new net.minecraft.world.level.levelgen.WorldGenSettings(opts, dims)), c.dimensionsRegistryAccess());
+        }, net.minecraft.server.WorldStem::new, net.minecraft.util.Util.backgroundExecutor(), ex)).get();
+        java.lang.reflect.Constructor<GameTestServer> k = GameTestServer.class.getDeclaredConstructor(Thread.class, LevelStorageSource.LevelStorageAccess.class,
+            PackRepository.class, net.minecraft.server.WorldStem.class, Optional.class, boolean.class, int.class);
+        k.setAccessible(true);
+        GameTestServer server = k.newInstance(Thread.currentThread(), access, packs, stem, Optional.empty(), false, 1);
+        Method init = GameTestServer.class.getDeclaredMethod("initServer");
+        init.setAccessible(true);
+        if (!(boolean) init.invoke(server)) throw new IllegalStateException("initServer failed");
+        MethodHandle tick = MethodHandles.privateLookupIn(GameTestServer.class, MethodHandles.lookup())
+            .findSpecial(MinecraftServer.class, "tickServer", MethodType.methodType(void.class, BooleanSupplier.class), GameTestServer.class);
+        Env env = new Env(server, tick);
+        env.survival = true;
+        env.skipIdleWorld = false;
+        env.applySurvivalRules();
+        return env;
+    }
+    /** (survival env) The overworld clock (day time = total ticks mod 24000). */
+    public net.minecraft.core.Holder<net.minecraft.world.clock.WorldClock> overworldClock() {
+        return level.registryAccess().get(net.minecraft.world.clock.WorldClocks.OVERWORLD).orElseThrow();
+    }
+    public long clockTicks() { return level.getOverworldClockTime(); }
+    public void setClockTicks(long t) { level.clockManager().setTotalTicks(overworldClock(), t); }
+    /** (survival env) Booted by {@link #bootSurvival}. */
+    public boolean survival;
+
+    /** (survival env) Vanilla survival rules (every game rule at its default), hard difficulty. */
+    public void applySurvivalRules() {
+        GameRules r = level.getGameRules();
+        r.set(GameRules.BLOCK_DROPS, true, server);
+        r.set(GameRules.FALL_DAMAGE, true, server);
+        r.set(GameRules.RANDOM_TICK_SPEED, 3, server);
+        r.set(GameRules.ADVANCE_TIME, true, server);
+        r.set(GameRules.ADVANCE_WEATHER, true, server);
+        r.set(GameRules.SPAWN_MOBS, true, server);
+        r.set(GameRules.SPAWN_MONSTERS, true, server);
+        r.set(GameRules.SPAWN_PATROLS, true, server);
+        r.set(GameRules.SPAWN_PHANTOMS, true, server);
+        r.set(GameRules.SPAWN_WANDERING_TRADERS, true, server);
+        r.set(GameRules.SPAWN_WARDENS, true, server);
+        server.setDifficulty(Difficulty.HARD, true);
+        server.getPlayerList().setViewDistance(6);
+        server.getPlayerList().setSimulationDistance(6);
+    }
+
     /** The fixed, documented environment: survival conditions with the allowances stated in GOAL.md. */
     private void applyWorldRules() {
         GameRules r = level.getGameRules();

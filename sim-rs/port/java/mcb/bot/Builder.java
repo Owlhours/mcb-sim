@@ -95,8 +95,19 @@ public final class Builder extends Supplies {
      * has nothing, or something else, top layer first and the nearest first. Only cells the predicate allows (the
      * caller leaves out what cannot be broken by hand in reasonable time). Returns the cells that could not be cleared.
      */
+    /** (survival) MCB_CLEARSTOCK: a trip to the containers before clearing the box, so that the clearing (which digs into
+     *  natural terrain) is done with temporary blocks at hand to climb back out. */
+    static final boolean CLEAR_STOCK = Sw.env("MCB_CLEARSTOCK") != null;
     public java.util.List<int[]> clearBox(java.util.function.IntPredicate allowed) {
         java.util.List<int[]> left = new java.util.ArrayList<>();
+        if (CLEAR_STOCK) {
+            boolean any = false;
+            for (int y = g.oy; y < g.oy + g.sy && !any; y++) for (int z = g.oz; z < g.oz + g.sz && !any; z++) for (int x = g.ox; x < g.ox + g.sx && !any; x++) {
+                int i = g.idx(x, y, z);
+                if (clearWanted(i) && allowed.test(i)) any = true;
+            }
+            if (any) { colNext = new int[g.nx * g.nz]; java.util.Arrays.fill(colNext, NONE); restock(g.oy); }
+        }
         String old = enter("clear");
         try {
             for (int y = g.oy + g.sy - 1; y >= g.oy; y--) {
@@ -163,14 +174,16 @@ public final class Builder extends Supplies {
             tilesX = (g.sx + 7) >> 3; tilesZ = (g.sz + 7) >> 3;
             tilePending = new int[tilesX * tilesZ];
             for (int z = g.oz; z < g.oz + g.sz; z++) for (int x = g.ox; x < g.ox + g.sx; x++) setNext(x, z, scanColumn(x, g.oy, z));
+            if (Trace.sink != null) Trace.sink.event(ticks, "phase", Trace.NO, 0, 0, "start");
             restock(g.oy);
+            if (Trace.sink != null) Trace.sink.event(ticks, "phase", Trace.NO, 0, 0, "main");
             mainLoop();
             // WALK_WAY: if none of the walkway is left hanging, the clean-up is the one it was (Rust's `walkdown` line before
             // this one - undo_rope and wings_down when wing_recs is not empty - is left out: wing_recs stays empty without it)
             if (!wingsHang) setHangFloor(false);
             // what was put off: one more try each, now that everything else stands - first from places the bot can
             // leave again, then from anywhere (it breaks its way out afterwards and repairs that from outside)
-            { int nd = 0; for (int cell : deferred) if (needs(cell)) nd++; noteMainDone(nd); }
+            { int nd = 0; for (int cell : deferred) if (needs(cell)) nd++; noteMainDone(nd); if (Trace.sink != null) Trace.sink.event(ticks, "phase", Trace.NO, 0, 0, "deferred (" + nd + " put off)"); }
             mainDone = true; egScafAtMain = scaffoldPlaced; long[] egPre = egMark();
             lateToo = false;
             deferredPass(false);
@@ -178,6 +191,7 @@ public final class Builder extends Supplies {
             reconcile();
             layerNow = Integer.MAX_VALUE;
             // then trapdoors and doors that only open by redstone
+            if (Trace.sink != null) Trace.sink.event(ticks, "phase", Trace.NO, 0, 0, "late kinds");
             lateToo = true;
             deferredPass(false);
             undoRope();
@@ -187,6 +201,7 @@ public final class Builder extends Supplies {
             buildTicks = ticks; buildWallMs = System.currentTimeMillis() - wallStart;
             builtUse = new java.util.TreeMap<>(tickUse); builtScaffold = scaffold.size();
             downAtBuilt = downTicks; upAtBuilt = upTicks;
+            if (Trace.sink != null) Trace.sink.event(ticks, "phase", Trace.NO, 0, 0, "end game");
             endGame();
             // (multibot round 2, -Dhelp=true) through with its own clean-up: take over part of a partner's standing
             // scaffolding (whole columns of it, away from where the partner is) and clean that up too, again and again
@@ -215,6 +230,7 @@ public final class Builder extends Supplies {
             // (multibot round 2) tail=own: each bot first repairs its own columns; tail=split: the bots wait for one
             // another, then split what is still bad by column (MultiRun.splitTail) and repair their parts side by side
             if (REPAIR) {
+                if (Trace.sink != null) Trace.sink.event(ticks, "phase", Trace.NO, 0, 0, "repair");
                 if (ownRepair) { long r0 = ticks; repair(); repairTicks += ticks - r0; }
                 if (tailSplit != null && tailSplit.getAsBoolean()) { long r0 = ticks; repair(); repairTicks += ticks - r0; splitRepairs++; }
                 if (soloRepair == null || soloRepair.getAsBoolean()) { long r0 = ticks; repair(); repairTicks += ticks - r0; soloRepairTicks += ticks - r0; }
@@ -231,6 +247,7 @@ public final class Builder extends Supplies {
                 try { cleanup(); } finally { noScaffoldNav = false; }
                 undoRope();
             }
+            if (Trace.sink != null) Trace.sink.event(ticks, "phase", Trace.NO, 0, 0, "finish");
             for (int cell : deferred) if (needs(cell)) skip(cell, "no way to place");
             if (verbose && !scaffold.isEmpty()) {
                 // what is the bot's situation, with scaffolding still standing?
@@ -253,6 +270,7 @@ public final class Builder extends Supplies {
         } catch (OutOfTime e) {
             status = died ? "died" : ticks - freed >= maxTicks ? "out of time" : "wall limit";
         }
+        if (Trace.sink != null) Trace.sink.event(ticks, "run_end", Trace.NO, 0, 0, status);
         c.releaseKeys();
         c.holdAttack(false);
     }
@@ -328,7 +346,7 @@ public final class Builder extends Supplies {
             while (true) {
                 // near the end of the time allowed: what stands must still be cleared of scaffolding, and a few
                 // blocks short is better than scaffolding all over
-                if (timeShort()) { if (verbose) log("time is running out: " + (maxTicks + freed - ticks) + " ticks left, " + scaffold.size() + " scaffold blocks standing - on to the clean-up"); break; }
+                if (timeShort()) { if (Trace.sink != null) Trace.sink.event(ticks, "time_short", Trace.NO, 0, 0, (maxTicks + freed - ticks) + " ticks left, " + scaffold.size() + " temporary blocks standing"); if (verbose) log("time is running out: " + (maxTicks + freed - ticks) + " ticks left, " + scaffold.size() + " scaffold blocks standing - on to the clean-up"); break; }
                 // COVER_TOUR: the spot nearby that serves the most cells first (coverTour)
                 if (coverTour()) { guard = 0; continue; }
                 int i = pickNext();
@@ -361,6 +379,7 @@ public final class Builder extends Supplies {
                         }
                         deferred.add(cell);
                         deferReasons.merge("blocked when nothing else was left", 1, Integer::sum);
+                        if (Trace.sink != null) Trace.sink.event(ticks, "defer", g.xOf(cell), g.yOf(cell), g.zOf(cell), "blocked when nothing else was left");
                         int x = g.xOf(cell), z = g.zOf(cell);
                         setNext(x, z, scanColumn(x, g.yOf(cell) + 1, z));
                         any = true;
@@ -1212,6 +1231,7 @@ public final class Builder extends Supplies {
         int c0 = col(x, z);
         int old = colNext[c0];
         colNext[c0] = y;
+        if (Trace.sink != null && Trace.full && old != y) Trace.sink.colHead(ticks, x, z, y);
         if ((old == NONE) != (y == NONE)) tilePending[((z - g.oz) >> 3) * tilesX + ((x - g.ox) >> 3)] += y == NONE ? -1 : 1;
     }
 
@@ -1323,7 +1343,7 @@ public final class Builder extends Supplies {
         layerNow = y;
         // watchdog: a long time without a single block placed or removed means the bot is going in circles
         if (placed + broken != progressMark) { progressMark = placed + broken; progressTick = ticks; }
-        if (ticks - progressTick > 4000) { progressTick = ticks; skip(i, "stuck"); setNext(x, z, scanColumn(x, y + 1, z)); badStand.clear(); return; }
+        if (ticks - progressTick > 4000) { progressTick = ticks; if (Trace.sink != null) Trace.sink.event(ticks, "stuck", x, y, z, "no block placed or removed for 4000 ticks"); skip(i, "stuck"); setNext(x, z, scanColumn(x, y + 1, z)); badStand.clear(); return; }
         monitorExit();
         guardHealth();
         int r = doCell(i);
@@ -1338,8 +1358,8 @@ public final class Builder extends Supplies {
         if (r == PLACED && needs(i)) r = DEFER;
         if (r == DEFER) {
             // after a few vain tries the cell goes to the end of the queue so that the rest can go on
-            if (tries.addTo(i, 1) >= 12) { deferred.add(i); deferReasons.merge(deferWhy, 1, Integer::sum); blocked.remove(i); setNext(x, z, scanColumn(x, y + 1, z)); }
-            else { blocked.put(i, surroundings(i)); blockedWhy.merge(deferWhy, 1, Integer::sum); }
+            if (tries.addTo(i, 1) >= 12) { deferred.add(i); deferReasons.merge(deferWhy, 1, Integer::sum); blocked.remove(i); setNext(x, z, scanColumn(x, y + 1, z)); if (Trace.sink != null) Trace.sink.event(ticks, "defer", x, y, z, deferWhy); }
+            else { blocked.put(i, surroundings(i)); blockedWhy.merge(deferWhy, 1, Integer::sum); if (Trace.sink != null) Trace.sink.event(ticks, "block", x, y, z, deferWhy); }
             return;
         }
         blocked.remove(i);
@@ -1403,7 +1423,89 @@ public final class Builder extends Supplies {
      * Hurt (a magma floor, a brush with a campfire): get off whatever does it and wait until the damage has mended
      * (the world is peaceful: health comes back by itself).
      */
+    // ------------------------------------------------------------------ (survival) eating, tools, the night
+    /** MCB_EAT: eat when the food bar is down to 14 (or below 20 while hurt) and something to eat is carried. */
+    static final boolean EAT = Sw.env("MCB_EAT") != null;
+    /** MCB_SLEEP: at night go to the bed (Builder.bed), sleep; if the bed cannot be used, wait beside it until day. */
+    static final boolean SLEEP = Sw.env("MCB_SLEEP") != null;
+    /** (survival) Items that are food (set by the runner). */
+    public final java.util.Set<Integer> foods = new java.util.HashSet<>();
+    /** (survival) The bed: head cell x,y,z and the cell to stand in beside it; null = none. */
+    public int[] bed;
+    public long meals, sleeps, nightWaits, nightTicks;
+
+    private boolean inCare, nightDone;
+    /** (survival) What the runner calls after a respawn: eat / sleep if due. */
+    public void careNow() { if (EAT || SLEEP) survivalCare(); }
+    /** (SLEEP) From every route search (BuildState.careHook): at nightfall, once a night, when standing on the ground
+     *  and not on a rope of temporary blocks, the trip to the bed. */
+    @Override void careHook() {
+        if (!SLEEP || inCare || bed == null) return;
+        if (!night()) { nightDone = false; return; }
+        if (nightDone || !c.onGround() || !rope.isEmpty()) return;
+        survivalCare();
+    }
+
+    void survivalCare() {
+        if (c.dead() || inCare) return;
+        inCare = true;
+        try { survivalCare0(); } finally { inCare = false; }
+    }
+
+    void survivalCare0() {
+        if (EAT && !foods.isEmpty() && (c.food() <= 14 || (c.food() < 20 && c.health() < 14))) eat();
+        if (SLEEP && bed != null && night() && !nightDone) { nightDone = true; sleepTrip(); }
+        if (SLEEP && !night()) nightDone = false;
+    }
+
+    boolean night() { long t = c.dayTime(); return (t >= 12542 && t < 23460) || c.thunder(); }
+
+    void eat() {
+        int food = -1;
+        for (int i = 0; i < 36 && food < 0; i++) { Stack s = c.inventorySlot(i); if (!s.isEmpty() && foods.contains(s.getItem())) food = s.getItem(); }
+        if (food < 0 || !c.onGround() || !hold(food)) return;
+        meals++;
+        if (Trace.sink != null) Trace.sink.event(ticks, "eat", Trace.NO, 0, 0, "food " + c.food());
+        int before = c.food();
+        c.releaseKeys();
+        c.allowItemUse(true);
+        try {
+            c.look(c.yaw(), -90f);
+            c.holdUse(true);
+            for (int t = 0; t < 45 && c.food() <= before && !c.dead(); t++) tick();
+        } finally {
+            c.holdUse(false);
+            tick();
+            c.allowItemUse(false);
+        }
+    }
+
+    void sleepTrip() {
+        if (!rope.isEmpty()) undoRope();
+        int sx = bed[3], sy = bed[4], sz = bed[5];
+        if (Trace.sink != null) Trace.sink.event(ticks, "night", sx, sy, sz, "to the bed at " + c.dayTime());
+        long t0 = ticks;
+        if (!(cx() == sx && cy() == sy && cz() == sz) && !(search(sx, sy, sz, 20000) && travel())) {
+            if (verbose) log("night: no way to the bed");
+            return;
+        }
+        for (int tries = 0; night() && !c.dead() && tries < 200; tries++) {
+            if (!c.sleeping()) {
+                lookAt(bed[0] + 0.5, bed[1] + 0.3, bed[2] + 0.5);
+                tick();
+                c.clickUse();
+                tick();
+            }
+            if (c.sleeping()) { sleeps++; while (c.sleeping() && !c.dead()) tick(); }
+            else { for (int w = 0; w < 100 && night(); w++) tick(); nightWaits++; }
+            if (EAT && !foods.isEmpty() && c.food() <= 14) eat();
+        }
+        nightTicks += ticks - t0;
+        if (Trace.sink != null) Trace.sink.event(ticks, "morning", Trace.NO, 0, 0, (ticks - t0) + " ticks");
+    }
+
     @Override void guardHealth() {
+        if (EAT || SLEEP) survivalCare();
         if (c.health() >= 10 || c.dead()) return;
         retreats++;
         if (verbose && retreats <= 5) log("hurt (health " + c.health() + "): stepping aside to recover");
@@ -1450,8 +1552,10 @@ public final class Builder extends Supplies {
     }
 
     int doCell(int i) {
+        if (Trace.sink != null) Trace.sink.target(ticks, g.xOf(i), g.yOf(i), g.zOf(i));
         int r = doCell0(i);
         if (r == PLACED) cellsPlaced++;
+        if (Trace.sink != null) Trace.sink.cellResult(ticks, g.xOf(i), g.yOf(i), g.zOf(i), r, r == PLACED ? "" : r == SKIP ? lastSkipWhy : deferWhy);
         return r;
     }
 
@@ -1469,6 +1573,7 @@ public final class Builder extends Supplies {
         if (looseAsked) return;
         looseAsked = true;
         looseOut++;
+        if (Trace.sink != null) Trace.sink.event(ticks, "out_of_temp", Trace.NO, 0, 0, "no loose blocks carried or in the containers");
         if (shortage.test(scaffoldItem)) { survey(); restock(y); checkScaffold(); }
     }
 
@@ -1764,18 +1869,20 @@ public final class Builder extends Supplies {
             }
             if (TRACE && verbose && nav.towerMoves >= 8) log("BIGTOWER cell " + rel(x, y, z) + " stance " + rel(st.x, st.y, st.z) + " col=" + st.column + " lean=" + st.lean + " towers=" + nav.towerMoves + " | standable=" + dbgStand + " clickOk=" + dbgClick + " navOk=" + dbgNav + " pillarCols=" + dbgPillar + " pillarClick=" + dbgPillarClick + " bot=" + rel(cx(), cy(), cz()) + " pick att/un/blocked=" + pnAtt + "/" + pnUn + "/" + pnBlocked + colDump(x, y, z));
             long goT0 = ticks, goTw0 = nTowerBlocks;
+            if (Trace.sink != null) Trace.sink.stand(ticks, x, y, z, st.x, st.y, st.z, st.lean, st.column, st.cap, st.cost);
             boolean gone;
             omGoal = g.idx(x, y, z); omStopped = false;
             try { gone = !goTo(st); } finally { omGoal = -1; }
             if (Plan.ON) Plan.went(this, st, !gone, ticks - goT0, (int) (nTowerBlocks - goTw0));
             if (omStopped) { omStopped = false; if (matches(g.get(x, y, z), t)) { badStand.clear(); omStops++; return PLACED; } }
             if (CLIMB_SWEEP && (finiteSupply() || CLIMB_SWEEP_DEPOT) && matches(g.get(x, y, z), t)) { badStand.clear(); endLean(); return PLACED; }   // (placed on the way up)
-            if (gone) { replans++; badStand.add(g.idx(st.x, st.y, st.z)); deferWhy = "could not get to the spot"; continue; }
+            if (gone) { replans++; badStand.add(g.idx(st.x, st.y, st.z)); deferWhy = "could not get to the spot"; if (Trace.sink != null) Trace.sink.event(ticks, "replan", x, y, z, deferWhy); continue; }
             if (bodyIn(x, y, z)) { if (selfPlace(x, y, z, t, sp)) { badStand.clear(); return PLACED; } }
             else if (placeFromHere(x, y, z, t, sp)) { badStand.clear(); endLean(); return PLACED; }
             endLean();
             badStand.add(g.idx(st.x, st.y, st.z) ^ (st.lean >= 0 ? (st.lean + 1) << 28 : 0));
             deferWhy = sealRefused ? "would shut the bot in" : "click failed at the spot";
+            if (Trace.sink != null) Trace.sink.event(ticks, "replan", x, y, z, deferWhy);
         }
         return DEFER;
         } finally { avoidSeal = 0; }
@@ -1786,6 +1893,8 @@ public final class Builder extends Supplies {
      * kind than the target wants - and is not known scaffolding is treated like scaffolding from now on: removed
      * before the right block goes in, or at the end. (Sand that slid, a click that landed on another face ...)
      */
+    /** (survival) MCB_STRAYBOX: only blocks inside the build box can become strays (see reconcile). */
+    static final boolean STRAY_BOX = Sw.env("MCB_STRAYBOX") != null;
     void reconcile() {
         if (!changedAgain.isEmpty()) {
             for (int k = 0; k < changedAgain.size(); k++) {
@@ -1801,6 +1910,9 @@ public final class Builder extends Supplies {
             if (w == 0 || scaffold.contains(i)) continue;
             int x = g.xOf(i), y = g.yOf(i), z = g.zOf(i);
             if (y < g.oy) continue;
+            // (survival) STRAY_BOX: outside the box a change the bot did not make is the world's own (leaves updating
+            // their distance, vines growing, snow): not the bot's to take down
+            if (STRAY_BOX && !g.inBox(x, y, z)) continue;
             int t = g.tgt[i];
             // (multibot) a partner's temporary block: theirs to take down, unless it stands in a cell I am to build
             if (teamTemp != null && teamTemp.test(i) && !(t != 0 && mine != null && mine.test(i))) { partnerTemp++; continue; }
@@ -1811,6 +1923,7 @@ public final class Builder extends Supplies {
             if (!wrong) continue;
             strays++;
             if (verbose && strays < 20) log("STRAY " + StateInfo.name(w) + " at " + rel(x, y, z) + " (target " + StateInfo.name(t) + ")");
+            if (Trace.sink != null) { Trace.sink.event(ticks, "stray", x, y, z, "treated as temporary: " + StateInfo.name(w)); if (!scaffold.contains(i)) Trace.sink.temp(ticks, x, y, z, true); }
             scaffold.add(i);
             scaffoldInColumn[col(x, z)]++;
         }
