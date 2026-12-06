@@ -26,6 +26,11 @@
 - Check: `mcsim survsite /work/rows/survival/j0a/s0.*.tsv` (subcommand `survsite` in main.rs, code in survival.rs
   `survsite_main`). Result 2026-12-06: 39/39 rows identical (site_x site_z floor_y relief holes terrain_in_box
   tree_in_box water_in_box hut_chests hut_side), and hut min/max/bed identical to the 39 traces' `survival.hut`.
+  Later (43 rows): 43/43 identical. And the whole set-up world in the grid area (terrain + hut, every block state) vs the
+  traces' `world_initial` stream (tick 0): `mcsim survsite --dump DIR rows...` then
+  `python3 sim-rs/tools/cmp_world_initial.py DIR /work/tr/j0a`: 43 builds, 2.2M cells, 63 differing cells, all in one
+  build and all cave_air (sim) vs air (trace): identical for every purpose. (So `env.busy(20)` and the restore ticks
+  changed nothing in the grid areas of these builds.)
 
 ## Survival world rules (`World::survival` on; all gated on it - the depot env is unchanged)
 Call order the run (BOT) should use, mirroring SurvivalRun after `hut.fill`:

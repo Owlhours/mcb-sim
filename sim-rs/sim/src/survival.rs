@@ -522,9 +522,11 @@ pub fn give_kit(pl: &mut crate::player::Player) {
 pub fn survsite_main(args: &[String]) -> i32 {
     let mut dir = std::env::var("MCB_SURV_TERRAIN").unwrap_or_else(|_| "/work/terrain".into());
     let mut files = Vec::new();
+    // --dump DIR: the grid area of the set-up world as DIR/<build>.grid (u16 LE state ids, y then z then x fastest)
+    let mut dump: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--terrain" { i += 1; dir = args[i].clone(); } else { files.push(args[i].clone()); }
+        if args[i] == "--terrain" { i += 1; dir = args[i].clone(); } else if args[i] == "--dump" { i += 1; dump = Some(args[i].clone()); } else { files.push(args[i].clone()); }
         i += 1;
     }
     let (mut ok, mut bad, mut missing) = (0, 0, 0);
@@ -548,6 +550,11 @@ pub fn survsite_main(args: &[String]) -> i32 {
             let mut diffs = Vec::new();
             for (k, v) in site.setup_cols() { let j = col(&row, k); if j != v { diffs.push(format!("{k} java={j} sim={v}")); } }
             let ms = t0.elapsed().as_millis();
+            if let Some(d) = &dump {
+                let mut b = Vec::new();
+                for y in site.gy0..site.gy0 + site.ny { for z in site.gz0..site.gz0 + site.nz { for x in site.gx0..site.gx0 + site.nx { b.extend_from_slice(&site.world.get(p(x, y, z)).to_le_bytes()); } } }
+                let _ = std::fs::write(format!("{d}/{h}.grid"), b);
+            }
             if diffs.is_empty() { ok += 1; println!("{h}\tOK\t{}x{}x{} floor {} hut {} {} chests, grid {}x{}x{}, {} containers reachable {}/{} hut min {:?} max {:?} bed {:?} ({ms} ms)", target.sx, target.sy, target.sz, site.oy, site.hut.side, site.hut.chests, site.nx, site.ny, site.nz, site.containers.len(), site.containers.iter().filter(|c| c.reachable).count(), site.containers.len(),
                 [site.hut.min_x - site.ox, site.hut.floor_y - 1 - site.oy, site.hut.min_z - site.oz], [site.hut.max_x - site.ox, site.hut.floor_y + 3 - site.oy, site.hut.max_z - site.oz],
                 [site.hut.bed_head.0 - site.ox, site.hut.bed_head.1 - site.oy, site.hut.bed_head.2 - site.oz]); }
