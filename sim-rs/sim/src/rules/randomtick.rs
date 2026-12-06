@@ -451,6 +451,14 @@ impl World {
         } } }
     }
 
+    /// One random tick of the cell at `q` (as if the LCG had picked it; tests and checks)
+    pub fn random_tick_at(&mut self, q: P) {
+        if self.rt.is_none() { start(self, ""); }
+        let s = self.get(q);
+        let a = info().act[s as usize];
+        if a != 0 { self.random_tick(a, s, q); }
+    }
+
     /// BlockState.randomTick for the modelled blocks
     fn random_tick(&mut self, a: u8, s: S, q: P) {
         let tb = t();
@@ -829,5 +837,54 @@ mod tests {
         // removing the roof opens the sky again
         for z in 2..18 { for x in 2..18 { w.set_block(p(x, 10, z), air, 2); } }
         assert!(w.light_at_least(p(10, 5, 10), 15, 0, true));
+    }
+
+    #[test]
+    fn grass_farmland_vines() {
+        crate::tables::init(&crate::paths::reference(), &crate::paths::data());
+        let tb = t();
+        let (stone, grass, dirt) = (tb.default_of("stone"), tb.default_of("grass_block"), tb.default_of("dirt"));
+        let mut w = World::from_terrain(0, 0, 0, 20, 20, 20, vec![0; 8000], 40);
+        for z in 0..20 { for x in 0..20 { w.put_raw(p(x, 3, z), stone); w.put_raw(p(x, 4, z), grass); } }
+        w.put_raw(p(10, 4, 10), dirt);
+        start(&mut w, "plains");
+        // daylight: a dirt cell in a grass field turns to grass after some random ticks of its neighbours
+        for i in 0.. {
+            assert!(i < 2000, "grass did not spread");
+            w.random_tick_at(p(9 + (i % 3), 4, 9 + (i / 3 % 3)));
+            if same_block(w.get(p(10, 4, 10)), grass) { break; }
+        }
+        // at night (no block light) it does not spread
+        w.set_block(p(10, 4, 10), dirt, F_ALL);
+        for i in 0..500 { w.sky_darken = 11; w.random_tick_at(p(9 + (i % 3), 4, 9 + (i / 3 % 3))); }
+        assert!(same_block(w.get(p(10, 4, 10)), dirt));
+        // grass under stone dies, under a top slab it stays, under a bottom slab it dies
+        w.set_block(p(2, 5, 2), stone, F_ALL);
+        w.random_tick_at(p(2, 4, 2));
+        assert!(same_block(w.get(p(2, 4, 2)), dirt));
+        let slab = tb.default_of("oak_slab");
+        w.set_block(p(4, 5, 4), with(slab, P_TYPE, V_TOP), F_ALL);
+        w.random_tick_at(p(4, 4, 4));
+        assert!(same_block(w.get(p(4, 4, 4)), grass));
+        w.set_block(p(4, 5, 4), with(slab, P_TYPE, V_BOTTOM), F_ALL);
+        w.random_tick_at(p(4, 4, 4));
+        assert!(same_block(w.get(p(4, 4, 4)), dirt));
+        // farmland away from water dries (moisture 7 -> 0) and then turns to dirt; near water it stays wet
+        let farm = with(tb.default_of("farmland"), P_MOISTURE, 7);
+        w.set_block(p(15, 4, 15), farm, F_ALL);
+        for _ in 0..7 { w.random_tick_at(p(15, 4, 15)); }
+        assert_eq!(get(w.get(p(15, 4, 15)), P_MOISTURE), Some(0));
+        w.random_tick_at(p(15, 4, 15));
+        assert!(same_block(w.get(p(15, 4, 15)), dirt));
+        w.set_block(p(15, 4, 15), farm, F_ALL);
+        w.set_block(p(18, 4, 15), tb.default_of("water"), F_ALL);
+        for _ in 0..20 { w.random_tick_at(p(15, 4, 15)); }
+        assert_eq!(get(w.get(p(15, 4, 15)), P_MOISTURE), Some(7));
+        // a vine on a wall grows down into the air below it
+        for y in 5..15 { w.set_block(p(6, y, 12), stone, F_ALL); }
+        let vine = with_bool(tb.default_of("vine"), P_EAST, true);
+        w.set_block(p(5, 12, 12), vine, F_ALL);
+        for _ in 0..400 { w.random_tick_at(p(5, 12, 12)); }
+        assert!(crate::is_blk!(w.get(p(5, 11, 12)), "vine"));
     }
 }
