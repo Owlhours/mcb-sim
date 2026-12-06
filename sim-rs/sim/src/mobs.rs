@@ -307,6 +307,8 @@ impl Mobs {
         // a husk does not burn
         let burn = self.p.types[ty].burn && name != "husk";
         let (hit, loss) = { let tp = &self.p.types[ty]; if tp.arch.is_empty() { (tp.hit, tp.loss) } else { tp.arch[self.rng.below(tp.arch.len() as u32) as usize] } };
+        // (a leaving rate 0 means "till sunrise": for a type that does not burn, e.g. a husk, the type's mean rate)
+        let loss = if loss <= 0.0 && !burn { self.p.types[ty].loss } else { loss };
         let first = t as f64 + self.rng.exp(hit);
         if self.log { eprintln!("MOB {t} {name} engages (hit rate {hit:.4}, leaving {loss:.5})"); }
         *self.seen.entry(name.clone()).or_insert(0) += 1;

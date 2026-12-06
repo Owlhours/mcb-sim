@@ -52,12 +52,14 @@ def main():
     ap.add_argument('--out', default=None)
     ap.add_argument('--only', default=None, help='file glob of traces to fit on')
     ap.add_argument('--seeds', default=None, help='seed range a-b to fit on')
+    ap.add_argument('--sleep', default=None, help='1: only MCB_SLEEP runs, 0: only runs without it')
     ap.add_argument('--report', action='store_true')
     a = ap.parse_args()
     R = [json.loads(l) for l in open(a.facts)]
     if a.only: R = [r for r in R if fnmatch.fnmatch(r['file'], a.only)]
     if a.seeds:
         lo, hi = map(int, a.seeds.split('-')); R = [r for r in R if lo <= int(r['seed']) <= hi]
+    if a.sleep is not None: R = [r for r in R if r['sleep'] == (a.sleep == '1')]
     # exposure (alive ticks) per (dark, loc), and per loc with insomnia for phantoms
     exp = collections.Counter(); exp_dark = collections.Counter()
     for r in R:
