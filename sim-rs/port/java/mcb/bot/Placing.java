@@ -241,7 +241,7 @@ abstract class Placing extends Moves {
             if (sneak) c.sneak(true);
             tick();
             int now = g.get(x, y, z);
-            if (now == 0) { failedClicks++; continue; }
+            if (now == 0 || (FLOOD_SEAL && StateInfo.water[now])) { failedClicks++; continue; }
             placed++;
             if (!sameKind(now, t) && StateInfo.loose[now] != StateInfo.loose[sp.first] && !shootFor(now, t)) {
                 // not what was meant to go here (should not happen): take it out again

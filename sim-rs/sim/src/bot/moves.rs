@@ -368,6 +368,7 @@ impl Bot {
 
     pub fn search(&mut self, x: i32, y: i32, z: i32, max_expand: i32) -> bool {
         self.care_hook();
+        if crate::sw::sw().snow_dig { self.snow_escape(); }
         if !self.c.on_ground() { self.settle(); }
         self.nav.start_h = self.start_h_now();
         self.nav.towers_on = self.have_tower && !self.towers_off && !self.no_scaffold_nav;
@@ -596,6 +597,8 @@ impl Bot {
         // whatever the last search left in `nav.exhausted`: E's oracle study, 2026-11-20)
         if self.unreachable.contains(&goal) { self.route_dry = !self.unreachable_cut.contains(&goal); return false; }
         if self.search(x, y, z, max_expand) { return true; }
+        // (MCB_SNOWDIG=last) no way without digging powder snow: once more with it
+        if crate::sw::sw().snow_last && !self.nav.snow_on { self.nav.snow_on = true; let ok = self.search(x, y, z, max_expand); self.nav.snow_on = false; if ok { return true; } }
         // (not while mending what was broken out: breaking out again to get somewhere would undo it)
         if (self.shut_in >= 3 || self.force_mine) && !self.mend_only {
             self.nav.mine = true;
@@ -650,6 +653,7 @@ impl Bot {
         if nav::plan_check() > 1 && self.nav.k_was_resumed { let _tg = nav::tag("CHECK"); return self.route(x, y, z, max_expand); }
         if ok && self.nav.k_was_resumed { let _tg = nav::tag("verify"); return self.route(x, y, z, max_expand); }
         if !ok && self.nav.expanded <= 400 { for k in self.nav.kept.iter_mut() { k.live = false; } return self.route(x, y, z, max_expand); }
+        if !ok && crate::sw::sw().snow_last { return self.route(x, y, z, max_expand); }
         self.boxed_expanded = self.nav.expanded;
         if !ok { self.unreachable.insert(goal); self.route_dry = self.nav.exhausted; if self.nav.exhausted { self.unreachable_cut.remove(&goal); } else { self.unreachable_cut.insert(goal); } }
         ok
@@ -773,7 +777,7 @@ impl Bot {
             let mut k = 1;
             while k < self.nav.length && !one_way {
                 let m = self.nav.mv[k];
-                one_way = m == nav::DROP || m == nav::SLIDE || m == nav::GAP || ((m == nav::WALK || m == nav::LADDER) && self.nav.path[k * 3 + 1] < self.nav.path[k * 3 - 2]);
+                one_way = m == nav::DROP || m == nav::SLIDE || m == nav::GAP || ((m == nav::WALK || m == nav::LADDER || m == nav::SNOW) && self.nav.path[k * 3 + 1] < self.nav.path[k * 3 - 2]);
                 k += 1;
             }
             if one_way && !self.way_out(st.x, gy, st.z, self.accept_traps) { self.traps_avoided += 1; return false; }
@@ -841,7 +845,7 @@ impl Bot {
             let ts = self.t_step as usize;
             let m = self.t_move[ts];
             let loose = (m == nav::BRIDGE || m == nav::PILLAR) && self.count(self.scaffold_item) > 0;
-            if loose || m == nav::WING || m == nav::STILT || m == nav::MINE || m == nav::CLEAR || m == nav::DIG {
+            if loose || m == nav::WING || m == nav::STILT || m == nav::MINE || m == nav::CLEAR || m == nav::DIG || m == nav::SNOW {
                 let (a, b) = (ts * 3 - 3, ts * 3);
                 let tp = &self.t_path;
                 if self.g.inside(tp[a], tp[a + 1], tp[a + 2]) && self.g.inside(tp[b], tp[b + 1], tp[b + 2]) {
@@ -864,12 +868,12 @@ impl Bot {
         self.t_move = mv.clone();
         if let Some((a, b)) = super::body::cell_log() { if self.ticks >= a && self.ticks <= b {
             let mut sb = format!("ROUTE t={}:", self.ticks);
-            for k in 0..n { sb += &format!(" {}{}", if k == 0 { String::new() } else { format!("{}>", "WJDPBdcMCSTGLH".as_bytes()[mv[k] as usize] as char) }, self.rel(path[k * 3], path[k * 3 + 1], path[k * 3 + 2])); }
+            for k in 0..n { sb += &format!(" {}{}", if k == 0 { String::new() } else { format!("{}>", "WJDPBdcMCSTGLHKXRGwn".as_bytes()[mv[k] as usize] as char) }, self.rel(path[k * 3], path[k * 3 + 1], path[k * 3 + 2])); }
             eprintln!("{sb}");
         } }
         if self.watch.is_some() {
             let mut sb = String::from("route:");
-            for k in 0..n { sb += &format!(" {}{}", if k == 0 { String::new() } else { format!("{}>", "WJDPBdcMCSTGLH".as_bytes()[mv[k] as usize] as char) }, self.rel(path[k * 3], path[k * 3 + 1], path[k * 3 + 2])); }
+            for k in 0..n { sb += &format!(" {}{}", if k == 0 { String::new() } else { format!("{}>", "WJDPBdcMCSTGLHKXRGwn".as_bytes()[mv[k] as usize] as char) }, self.rel(path[k * 3], path[k * 3 + 1], path[k * 3 + 2])); }
             self.wlog(&sb);
         }
         let mut i = 1usize;
@@ -887,6 +891,8 @@ impl Bot {
                 if !p_ok { return self.fail("pillar"); }
                 i += 1;
             } else if m == nav::BRIDGE {
+                // (SNOWDIG) a bridge over powder snow: the powder snow in the floor cell (and at feet and head height) goes first
+                if crate::sw::sw().snow_dig && !self.snow_dig(path[i * 3], path[(i - 1) * 3 + 1] - 1, path[(i - 1) * 3 + 1] + 1, path[i * 3 + 2]) { return self.fail("snow before bridge"); }
                 let b_ok = self.bridge(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3], path[i * 3 + 2]);
                 if b_ok { self.rope.push([nav::BRIDGE as i32, path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3], path[i * 3 + 1], path[i * 3 + 2], self.g.idx(path[i * 3], path[i * 3 + 1] - 1, path[i * 3 + 2]) as i32]); }
                 if !b_ok { return self.fail("bridge"); }
@@ -949,6 +955,16 @@ impl Bot {
                 if !m_ok { return self.fail("mine"); }
                 self.one = [x, y, z];
                 if !self.follow_one() { return self.fail("walk after mining"); }
+                i += 1;
+            } else if m == nav::SNOW {
+                // (SNOWDIG) powder snow broken in the column ahead, from the head down to the cell stepped into; then the step
+                let (x, y, z) = (path[i * 3], path[i * 3 + 1], path[i * 3 + 2]);
+                let fy = path[(i - 1) * 3 + 1];
+                // (up one: the head room over the own cell first)
+                if y > fy && !self.snow_dig(path[(i - 1) * 3], fy + 2, fy + 2, path[(i - 1) * 3 + 2]) { return self.fail("snow dig over the head"); }
+                if !self.snow_dig(x, y, y.max(fy) + 1, z) { return self.fail("snow dig"); }
+                self.one = [x, y, z];
+                if !self.follow_one() { return self.fail("walk after digging snow"); }
                 i += 1;
             } else if m == nav::CLIMB || m == nav::TOWER {
                 let (x, z) = (path[i * 3], path[i * 3 + 2]);
@@ -1460,6 +1476,48 @@ impl Bot {
     }
 
     /// From cell (px,py,pz), standing on a full block, put a loose block beside that block towards (x,z) and step onto it.
+    /// (SNOWDIG) Moves.snowDig: breaks the powder snow in column (x,z) from y1 down to y0 (top first) from where the bot stands.
+    pub fn snow_dig(&mut self, x: i32, y0: i32, y1: i32, z: i32) -> bool {
+        let mut yy = y1;
+        while yy >= y0 {
+            let w = self.g.get(x, yy, z);
+            if !super::surv::powder(w) { yy -= 1; continue; }
+            self.settle();
+            let e = self.c.eye();
+            if !self.find_break(x, yy, z, e[0], e[1], e[2]) || { let cl = self.click.clone(); let bt = 40.max(self.break_ticks(w) + 20); !self.break_block(x, yy, z, cl.ax, cl.ay, cl.az, bt) } {
+                if self.verbose { self.log(&format!("snow dig failed at {}", self.rel(x, yy, z))); }
+                return false;
+            }
+            self.cl.snow_dug += 1;
+            yy -= 1;
+        }
+        true
+    }
+
+    /// (SNOWDIG) Moves.snowEscape: the bot is in powder snow (knocked or slipped in; it sinks and freezes there, and no
+    /// stand around it counts as one to start from): the powder snow at its feet and head goes first.
+    pub fn snow_escape(&mut self) {
+        let mut any = false;
+        let (x0, x1, z0, z1) = ((self.c.x() - 0.31).floor() as i32, (self.c.x() + 0.31).floor() as i32, (self.c.z() - 0.31).floor() as i32, (self.c.z() + 0.31).floor() as i32);
+        let (y0, y1) = ((self.c.y() + 0.01).floor() as i32, (self.c.y() + 1.79).floor() as i32);
+        for x in x0..=x1 { for z in z0..=z1 {
+            let mut yy = y1;
+            while yy >= y0 {
+                let w = self.g.get(x, yy, z);
+                if !super::surv::powder(w) { yy -= 1; continue; }
+                any = true;
+                let e = self.c.eye();
+                let (mut ax, mut ay, mut az) = (x as f64 + 0.5, yy as f64 + 0.5, z as f64 + 0.5);
+                if self.find_break(x, yy, z, e[0], e[1], e[2]) { ax = self.click.ax; ay = self.click.ay; az = self.click.az; }
+                let bt = 40.max(self.break_ticks(w) + 20);
+                if self.break_block(x, yy, z, ax, ay, az, bt) { self.cl.snow_dug += 1; }
+                else if self.verbose { self.log(&format!("snow escape failed at {}", self.rel(x, yy, z))); }
+                yy -= 1;
+            }
+        } }
+        if any { self.cl.snow_escapes += 1; self.settle(); }
+    }
+
     pub fn bridge(&mut self, px: i32, py: i32, pz: i32, x: i32, z: i32) -> bool { let _ag = super::nav::act("move: bridge");
         if self.count(self.scaffold_item) == 0 { return false; }
         let dir: usize = if x > px { 0 } else if x < px { 1 } else if z > pz { 2 } else { 3 };
@@ -1473,7 +1531,7 @@ impl Bot {
             self.c.click_use();
             self.c.keys(false, false, false, false, false, true, false);
             self.tick();
-            ok = self.g.get(x, py - 1, z) != 0;
+            ok = self.g.get(x, py - 1, z) != 0 && !(crate::sw::sw().flood_seal && super::surv::water(self.g.get(x, py - 1, z)));
         }
         self.leaning = false;
         self.hold_sneak = false;

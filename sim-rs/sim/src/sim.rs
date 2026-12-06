@@ -134,10 +134,26 @@ impl Sim {
     pub fn click_use(&mut self) { self.use_click = true; }
     /// BotClient.forceHit: the next use or attack lands on this hit (ANYFACE)
     pub fn force_hit(&mut self, h: Hit) { self.forced = Some(h); }
+    /// (surv2) Client.hostilesNear(r): hostile mobs within r blocks. The mob model (mobs.rs, MCSIM_MOBS=1) has no
+    /// positions: its engaging mobs are round the bot, so every r gets their number; without the model, 0 (as Java with
+    /// MCB_SURV_NOMOBS). An approximation: a Java mob 10 blocks off counts for r = 16, not for r = 6.
+    pub fn hostiles_near(&mut self, _r: f64) -> i32 { self.w.mobs.as_mut().map(|m| m.hooks().0 as i32).unwrap_or(0) }
+    /// (surv2) Client.blockLight: block light at a cell, 0..15, from the random ticks' light model (World::light_at_least
+    /// with sky off); 15 where there is no light model (the depot env: Client's default).
+    pub fn block_light(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        if self.w.rt.is_none() { return 15; }
+        let q = crate::geom::p(x, y, z);
+        let (mut lo, mut hi) = (0, 15);   // the largest n with light >= n
+        while lo < hi { let mid = (lo + hi + 1) / 2; if self.w.light_at_least(q, mid, 0, false) { lo = mid; } else { hi = mid - 1; } }
+        lo
+    }
     /// BotClient.lyingItems: items on the ground within r of the player's box: (cell x, y, z, item, count)
     pub fn lying_items(&self, r: f64) -> Vec<[i32; 5]> {
         let area = self.pl.bb.inflate(r);
-        self.w.items.iter().filter(|e| !e.removed && e.on_ground && e.bb().intersects(&area)).map(|e| [floor(e.pos[0]), floor(e.pos[1]), floor(e.pos[2]), e.item as i32, e.count as i32]).collect()
+        // (surv2 BotClient.RECOVER_WATER, MCB_RECOVER: items floating in water count as lying - Entity.isInWater, the fluid
+        // interaction of the item's box as ItemEntity.tick last computed it, at the same place)
+        let water = crate::sw::sw().recover && self.w.survival;
+        self.w.items.iter().filter(|e| !e.removed && (e.on_ground || (water && crate::rules::fluid::interaction(&self.w, &e.bb(), e.pos[1] + 0.2125f32 as f64, e.pos[0].floor() as i32, e.pos[2].floor() as i32).0.height > 0.0)) && e.bb().intersects(&area)).map(|e| [floor(e.pos[0]), floor(e.pos[1]), floor(e.pos[2]), e.item as i32, e.count as i32]).collect()
     }
     pub fn click_attack(&mut self) { self.attack_click = true; }
     pub fn hold_attack(&mut self, h: bool) { self.attack_held = h; }
@@ -692,7 +708,19 @@ impl Sim {
         // entities: the player's server-side tick, then falling blocks
         if player_ticks { self.gm_tick(); self.pl.server_side_tick(); }
         // (survival, MCSIM_MOBS=1) the statistical mob model: arrivals, hits through Player::hurt
-        if let Some(mut m) = self.w.mobs.take() { m.tick(&mut self.w, &mut self.pl); self.w.mobs = Some(m); }
+        if let Some(mut m) = self.w.mobs.take() {
+            // (surv2) the walled hut: while both doorway cells are shut, the model's in-hut hit acceptance is the walled one
+            if let Some((cells, _, _)) = self.w.hut_wall {
+                let tb = crate::tables::t();
+                let shut = cells.iter().all(|&q| { let s = self.w.get(q); s != 0 && !tb.air[s as usize] && !tb.no_collision[s as usize] });
+                let (_, hh) = m.hooks();
+                let hw = self.w.hut_wall.as_mut().unwrap();
+                let nv = *hw.2.get_or_insert(*hh);
+                *hh = if shut { hw.1 } else { nv };
+            }
+            m.tick(&mut self.w, &mut self.pl);
+            self.w.mobs = Some(m);
+        }
         if let Some(m) = &self.menu {
             // AbstractContainerMenu.stillValid: the block is still there and within 8 blocks
             let (dx, dy, dz) = (m.pos.x as f64 + 0.5 - self.pl.pos[0], m.pos.y as f64 + 0.5 - (self.pl.pos[1] + self.pl.eye_height() as f64), m.pos.z as f64 + 0.5 - self.pl.pos[2]);

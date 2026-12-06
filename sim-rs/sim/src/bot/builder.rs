@@ -1141,7 +1141,8 @@ impl Bot {
     /// Hurt (a magma floor, a brush with a campfire): get off whatever does it and wait until the damage has mended
     /// (the world is peaceful: health comes back by itself).
     pub(super) fn guard_health(&mut self) { let _tg = super::nav::tag("guard_health");
-        { let sw = crate::sw::sw(); if sw.eat || sw.sleep { self.survival_care(); } }
+        { let sw = crate::sw::sw(); if sw.eat || sw.sleep || sw.hut_night || sw.torches { self.survival_care(); } }
+        if crate::sw::sw().snow_dig && !self.c.dead() { self.snow_escape(); }
         if self.c.pl.health >= 10.0 || self.c.pl.health <= 0.0 { return; }
         self.retreats += 1;
         if self.verbose && self.retreats <= 5 { self.log(&format!("hurt (health {:?}): stepping aside to recover", self.c.pl.health)); }
@@ -1229,8 +1230,18 @@ impl Bot {
         let tg = self.g.tgt[i];
         let sp = self.spec(tg);
         if !sp.placeable { self.skip(i, &format!("cannot be placed by hand: {}", tb.binfo(tg).name)); return SKIP; }
+        // FLOOD_SEAL: water in the cell under a cell of the bottom layer (a dip below the floor the water ran into) is
+        // filled with a loose block first: the bottom layer needs a face there, and the bot a floor (it stays: outside the box)
+        let flood_seal = crate::sw::sw().flood_seal;
+        if flood_seal && y == self.g.oy && self.g.inside(x, y - 1, z) && super::surv::water(self.g.get(x, y - 1, z)) && self.count(self.scaffold_item) > 0 && self.cl.fill_tried.insert(self.g.idx(x, y - 1, z) as i32) {
+            // (the ground changed: a way to the chests may be there now)
+            let ss = self.scaffold_state;
+            let ssp = self.spec(ss);
+            if self.attempt(x, y - 1, z, ss, &ssp, false) == PLACED { self.cl.flood_fills += 1; self.stranded = false; if self.verbose { self.log(&format!("flood fill {}", self.rel(x, y - 1, z))); } }
+            else { self.cl.flood_fill_fails += 1; }
+        }
         let w = self.g.cur[i];
-        if w != 0 {
+        if w != 0 && !(flood_seal && super::surv::water(w)) {
             if self.scaffold.contains(i as i32) {
                 let kept = self.kept_for_exit;
                 if !self.remove_scaffold(i) {
@@ -1266,6 +1277,8 @@ impl Bot {
                 if self.matches(self.g.get(x, y, z), tg) { return PLACED; }
                 self.skip(i, "could not be set right"); return SKIP;
             }
+            // (CELLCLEAR) a target cell held by a block that can be broken by hand in reasonable time: cleared, placed below
+            else if crate::sw::sw().cell_clear && cell_clearable(w) && self.clear_cell(i) && self.g.cur[i] == 0 { self.cl.cell_cleared += 1; }
             else { self.skip(i, "occupied by another block"); return SKIP; }
         }
         if self.power_order() && !self.power_forced.contains(&(i as i32)) && self.power_waits(i)
@@ -1278,6 +1291,8 @@ impl Bot {
         let qi = crate::sw::sw().stage >= 1;
         if qi && loose_now < 12 && !self.stranded { let _ = self.loose_in_stock(); }   // (askLow: no one to ask; looseInStock may latch PICKUP)
         if self.count(sp.item) == 0 || (loose_now < 12 && !self.stranded && (!qi || self.loose_in_stock())) {
+            // (FLOOD_SEAL: stuck in water - drained, the way is tried again at once)
+            if flood_seal && self.stranded && self.count(sp.item) == 0 && self.unstrand_due() { self.cl.last_unstrand = Some(self.ticks); self.unstrand(); }
             if self.stranded && self.count(sp.item) == 0 && self.ticks - self.stranded_tick < 1200 { self.defer_why = "stranded"; return DEFER; }
             // (candidate "trips", rule a) the chests are known to hold none of it and the bot has none: no trip for it
             if (crate::cand::on("trips") || crate::cand::on("trips_a")) && crate::ckpt::armed(self.ticks) && self.count(sp.item) == 0 && self.in_depot(sp.item) == 0
@@ -1376,6 +1391,9 @@ impl Bot {
     pub fn attempt(&mut self, x: i32, y: i32, z: i32, tg: u16, sp: &Spec, may_escape: bool) -> i32 {
         self.want_held = sp.item;
         self.seal_refused = false;
+        // (FLOOD_SEAL) the cell is where the bot wades in water it cannot jump out of: placing it from inside (a jump and a
+        // block under the feet) fails there - the water is drained first
+        if crate::sw::sw().flood_seal && self.body_in(x, y, z) && super::surv::wade_deep(self.g.get(self.cx(), self.cy(), self.cz())) && self.unstrand_due() { self.cl.last_unstrand = Some(self.ticks); self.unstrand(); }
         if self.body_in(x, y, z) {
             if self.self_place(x, y, z, tg, sp) { return PLACED; }
         } else if self.place_from_here(x, y, z, tg, sp) { return PLACED; }
@@ -1432,6 +1450,11 @@ impl Bot {
                 self.shut_in += 1;
                 if self.shut_in == 3 { self.unreachable.clear(); st = self.plan_stance(x, y, z, Some(sp), false); }
             } else if st.is_some() { self.shut_in = 0; }
+            // (FLOOD_SEAL) in water with no way anywhere: drained, the stance is looked for again
+            if st.is_none() && crate::sw::sw().flood_seal && self.unstrand_due() && super::surv::water(self.g.get(self.cx(), self.cy(), self.cz())) {
+                self.cl.last_unstrand = Some(self.ticks);
+                if self.unstrand() { st = self.plan_stance(x, y, z, Some(sp), false); }
+            }
             let Some(st) = st else {
                 self.plan_fails += 1;
                 self.defer_why = if self.seal_refused { "would shut the bot in" } else if self.dbg_click + self.dbg_pillar_click == 0 { "no face to click from anywhere" } else if self.dbg_cut > 0 { "no way to a spot (a search was cut short)" } else if self.dbg_unsafe > 0 && self.dbg_dry == 0 { "no way to a spot (unsafe)" } else { "no way to a spot (all searches ran dry)" };
@@ -1491,7 +1514,10 @@ impl Bot {
     /// (SLEEP) Builder.careHook (BuildState.careHook, empty there): from every route search - at nightfall, once a night,
     /// when standing on the ground and not on a rope of temporary blocks, the trip to the bed.
     pub fn care_hook(&mut self) {
-        if !crate::sw::sw().sleep || self.cl.in_care || self.cl.bed.is_none() { return; }
+        let sw = crate::sw::sw();
+        // (surv2 FLEE: hurt with hostiles near, into the walled hut)
+        if sw.flee && !self.cl.in_care && self.cl.bed.is_some() && self.cl.hut.is_some() && self.flee_due() { self.cl.in_care = true; self.hide_in_hut(false); self.cl.in_care = false; return; }
+        if !(sw.sleep || sw.hut_night) || self.cl.in_care || self.cl.bed.is_none() { return; }
         if !self.night() { self.cl.night_done = false; return; }
         if self.cl.night_done || !self.c.on_ground() || !self.rope.is_empty() { return; }
         self.survival_care();
@@ -1507,8 +1533,11 @@ impl Bot {
     fn survival_care0(&mut self) {
         let sw = crate::sw::sw();
         if sw.eat && !self.cl.foods.is_empty() && (self.c.food() <= 14 || (self.c.food() < 20 && self.c.health() < 14.0)) { self.eat(); }
+        if sw.torches && self.cl.torch_item.is_some() { self.torch_here(); }
+        if sw.flee && self.cl.bed.is_some() && self.cl.hut.is_some() && self.flee_due() { self.hide_in_hut(false); }
         if sw.sleep && self.cl.bed.is_some() && self.night() && !self.cl.night_done { self.cl.night_done = true; self.sleep_trip(); }
-        if sw.sleep && !self.night() { self.cl.night_done = false; }
+        else if sw.hut_night && self.cl.bed.is_some() && self.cl.hut.is_some() && self.night() && !self.cl.night_done { self.cl.night_done = true; self.hut_night(); }
+        if (sw.sleep || sw.hut_night) && !self.night() { self.cl.night_done = false; }
     }
 
     /// Builder.night: dark outside (day time 12542 .. 23459) or thundering.
@@ -1558,5 +1587,217 @@ impl Bot {
             tries += 1;
         }
         self.cl.night_ticks += self.ticks - t0;
+    }
+}
+
+/// (CELLCLEAR) Builder.cellClearable: a block that can be broken by hand in reasonable time (hardness 0..3, no fluid,
+/// technical or secondary block)
+fn cell_clearable(w: u16) -> bool {
+    let tb = t();
+    if tb.fluid[w as usize] || tb.technical[w as usize] || tb.secondary[w as usize] { return false; }
+    let h = tb.destroy_time[w as usize];
+    (0.0..=3.0f32).contains(&h)
+}
+
+// ------------------------------------------------------------------ (survival round 2, 8322467) the hut at night, flight,
+// torches, FLOOD_SEAL
+impl Bot {
+    /// (MCB_RECOVER, the survival runner after a death) Builder.walkTo: walks to (x, y, z) without temporary blocks; true if there.
+    pub fn walk_to(&mut self, x: i32, y: i32, z: i32, max_expand: i32) -> bool {
+        if self.cx() == x && self.cy() == y && self.cz() == z { return true; }
+        let old = self.no_scaffold_nav;
+        self.no_scaffold_nav = true;
+        let ok = self.search(x, y, z, max_expand) && self.travel();
+        self.no_scaffold_nav = old;
+        ok
+    }
+
+    /// (MCB_RECOVER) Builder.idle: stands still for n ticks (eats if due).
+    pub fn idle(&mut self, n: i32) {
+        self.c.release_keys();
+        let mut i = 0;
+        while i < n && !self.c.dead() { self.tick(); i += 1; }
+        if crate::sw::sw().eat && !self.cl.foods.is_empty() && self.c.food() <= 14 { self.eat(); }
+    }
+
+    /// (FLEE) Builder.fleeDue: hurt below 12 with a hostile mob within 6 blocks (`Sim::hostiles_near`: the mob model).
+    fn flee_due(&mut self) -> bool { self.c.health() < 12.0 && !self.c.dead() && self.c.hostiles_near(6.0) > 0 }
+
+    /// (HUTNIGHT) Builder.hutNight
+    fn hut_night(&mut self) { self.hide_in_hut(true); }
+
+    /// (HUTNIGHT / FLEE) Builder.hideInHut: into the hut, doorway walled; night: until morning; flee: until healed and
+    /// no hostile near (or 3000 ticks).
+    fn hide_in_hut(&mut self, mut for_night: bool) {
+        if !for_night { self.cl.flees += 1; }
+        let f0 = self.ticks;
+        if !self.rope.is_empty() { self.undo_rope(); }
+        let h = self.cl.hut.unwrap();
+        let (dx, dy, dz, sx, sy, sz) = (h[0], h[1], h[2], h[3], h[4], h[5]);
+        let t0 = self.ticks;
+        if !(self.cx() == sx && self.cy() == sy && self.cz() == sz) && !(self.search(sx, sy, sz, 20000) && self.travel()) { if self.verbose { self.log("night: no way into the hut"); } return; }
+        if for_night { self.cl.hut_nights += 1; }
+        let mut put = [false; 2];
+        if self.count(self.scaffold_item) >= 2 { for k in 0..2 { put[k] = self.put_temp(dx, dy + k as i32, dz); } }
+        let w0 = self.ticks;
+        let sw = crate::sw::sw();
+        while !self.c.dead() && (if for_night { self.night() } else { self.ticks - w0 < 3000 && (self.c.health() < 18.0 || self.c.hostiles_near(16.0) > 0) }) {
+            let mut w = 0;
+            while w < 100 && !self.c.dead() && (if for_night { self.night() } else { true }) { self.tick(); w += 1; }
+            if sw.eat && !self.cl.foods.is_empty() && (self.c.food() <= 14 || (self.c.food() < 20 && self.c.health() < 14.0)) { self.eat(); }
+            if !for_night && sw.hut_night && self.night() { for_night = true; }   // (a flight that runs into the night: stay)
+        }
+        for k in (0..2).rev() {
+            if put[k] && self.g.get(dx, dy + k as i32, dz) != 0 {
+                let e = self.c.eye();
+                if self.find_break(dx, dy + k as i32, dz, e[0], e[1], e[2]) {
+                    let cl = self.click.clone();
+                    let bt = 40.max(self.break_ticks(self.g.get(dx, dy + k as i32, dz)) * 2);
+                    self.break_block(dx, dy + k as i32, dz, cl.ax, cl.ay, cl.az, bt);
+                }
+            }
+        }
+        if for_night { self.cl.hut_ticks += self.ticks - t0; } else { self.cl.flee_ticks += self.ticks - f0; }
+    }
+
+    /// (TORCHES) Builder.torchHere: where the bot stands outside the box on a full floor that is not its own and the block
+    /// light is under 8, a torch at its feet.
+    fn torch_here(&mut self) {
+        let Some(torch) = self.cl.torch_item else { return };
+        if !self.c.on_ground() || self.count(torch) == 0 { return; }
+        let (x, y, z) = (self.cx(), self.cy(), self.cz());
+        if self.g.in_box(x, y, z) || !self.g.inside(x, y - 1, z) || self.g.get(x, y, z) != 0 || self.c.block_light(x, y, z) >= 8 { return; }
+        let f = self.g.get(x, y - 1, z);
+        let tb = t();
+        if !tb.full_cube[f as usize] || self.scaffold.contains(self.g.idx(x, y - 1, z) as i32) || self.is_supply_chest(x, y - 1, z) || tb.interactive[f as usize] { return; }
+        if !self.hold(torch) { return; }
+        let yaw = self.c.yaw();
+        self.c.look(yaw, 90.0);
+        self.c.force_hit(crate::physics::Hit { pos: crate::geom::p(x, y - 1, z), face: 1, loc: [x as f64 + 0.5, y as f64, z as f64 + 0.5], inside: false });
+        self.c.click_use();
+        self.tick();
+        if self.g.get(x, y, z) != 0 { self.cl.torches_placed += 1; }
+    }
+
+    /// (HUTNIGHT / FLEE) Builder.putTemp: a temporary (loose) block into cell (x,y,z) from where the bot stands; true if it went in.
+    fn put_temp(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.g.get(x, y, z) != 0 || !self.hold(self.scaffold_item) { return false; }
+        let e = self.c.eye();
+        if !self.find_click(x, y, z, self.scaffold_state, None, e[0], e[1], e[2], false, 63) { return false; }
+        let cl = self.click.clone();
+        self.c.look(cl.yaw, cl.pitch);
+        if cl.forced { self.c.force_hit(crate::physics::Hit { pos: crate::geom::p(cl.nx, cl.ny, cl.nz), face: cl.face as u8, loc: [cl.ax, cl.ay, cl.az], inside: false }); }
+        self.c.click_use();
+        self.tick();
+        if self.g.get(x, y, z) == 0 { self.tick(); if self.g.get(x, y, z) == 0 { return false; } }
+        self.placed += 1;
+        self.ev_placed(x, y, z);
+        self.add_scaffold(x, y, z);
+        true
+    }
+
+    /// (FLOOD_SEAL) Builder.beforeBreak (Body.beforeBreak is empty): water beside or above a block of the box about to be
+    /// broken gets a loose block each. (Only blocks of the box hold water back from it: outside, the bot breaks nothing but
+    /// its own pieces, most of them put into water - taking them away gives the water back its cell.)
+    pub(super) fn before_break(&mut self, x: i32, y: i32, z: i32, _before: u16) {
+        if self.cl.sealing || !self.g.in_box(x, y, z) || self.cl.flood_seals > 600 { return; }
+        let own_seal = self.cl.seal_cells.contains(&(self.g.idx(x, y, z) as i32));
+        self.cl.sealing = true;
+        for d in 0..6 {
+            if super::DY[d] < 0 { continue; }   // (water does not rise into the cell from below)
+            let (nx, ny, nz) = (x + super::DX[d], y + super::DY[d], z + super::DZ[d]);
+            if !self.g.inside(nx, ny, nz) || !super::surv::water(self.g.get(nx, ny, nz)) { continue; }
+            let in_box = self.g.in_box(nx, ny, nz);
+            // (taking one of its own seals in the box away: only the water outside the box is shut off again)
+            if own_seal && in_box { continue; }
+            if self.seal_water(nx, ny, nz, in_box) { self.cl.flood_seals += 1; } else { self.cl.flood_seal_fails += 1; }
+        }
+        self.cl.sealing = false;
+    }
+
+    /// (FLOOD_SEAL) Builder.sealWater: a loose block into the water cell (x,y,z) from where the bot stands.
+    fn seal_water(&mut self, x: i32, y: i32, z: i32, in_box: bool) -> bool {
+        if self.count(self.scaffold_item) == 0 || self.body_in(x, y, z) { return false; }
+        let ss = self.scaffold_state;
+        let sp = self.spec(ss);
+        if !self.try_place(x, y, z, ss, &sp) { return false; }
+        if self.verbose { self.log(&format!("flood seal {}{}", self.rel(x, y, z), if in_box { " (in the box)" } else { "" })); }
+        let i = self.g.idx(x, y, z) as i32;
+        if in_box { self.add_scaffold(x, y, z); self.cl.seal_cells.insert(i); } else { self.cl.out_seals.insert(i); }
+        true
+    }
+
+    /// (FLOOD_SEAL) `ticks - lastUnstrand > 200`
+    pub(super) fn unstrand_due(&self) -> bool { self.ticks - self.cl.last_unstrand.unwrap_or(-1000) > 200 }
+
+    /// (FLOOD_SEAL) Builder.unstrand (Supplies.unstrand returns false): the bot stands in water and cannot get to where it
+    /// must (a 26.2 player does not climb a block out of water). Every water cell in reach at the feet and head level but
+    /// its own gets a loose block; flowing water in its own cell then drains. A source there: a filled cell beside it is
+    /// opened again, the bot steps into it and fills its old cell. True if the feet are dry at the end.
+    pub fn unstrand(&mut self) -> bool {
+        if !crate::sw::sw().flood_seal { return false; }
+        let (x, y, z) = (self.cx(), self.cy(), self.cz());
+        if !super::surv::water(self.g.get(x, y, z)) || self.count(self.scaffold_item) == 0 { return false; }
+        if super::surv::water(self.g.get(x, y - 1, z)) || !self.g.inside(x, y, z) { return false; }   // (deep water: swimming)
+        if self.verbose { self.log(&format!("unstrand: in water at {}", self.rel(x, y, z))); }
+        self.cl.unstranding = true;
+        let r = self.unstrand0(x, y, z);
+        self.cl.unstranding = false;
+        r
+    }
+
+    fn unstrand0(&mut self, mut x: i32, y: i32, mut z: i32) -> bool {
+        use super::surv::{water, wt};
+        let tb = t();
+        for _round in 0..3 {
+            for dy in [1, 0] { for dz in -3..=3 { for dx in -3..=3 {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                if (dx == 0 && dz == 0) || !self.g.inside(nx, ny, nz) || !water(self.g.get(nx, ny, nz)) { continue; }
+                let ib = self.g.in_box(nx, ny, nz);
+                if self.seal_water(nx, ny, nz, ib) { self.cl.flood_seals += 1; }
+            } } }
+            let mut k = 0;
+            while k < 40 && water(self.g.get(x, y, z)) { self.tick(); k += 1; }
+            if !water(self.g.get(x, y, z)) { self.cl.unstrands += 1; self.stranded = false; self.settle(); return true; }
+            // a source under the bot: step aside into a neighbour it opens, then fill the old cell
+            // (Java walks d = 0..3 of Body's six directions and skips the vertical ones: only z-1 and z+1 are tried)
+            let mut moved = false;
+            let mut d = 0;
+            while d < 4 && !moved {
+                let dd = d;
+                d += 1;
+                let (nx, nz) = (x + super::DX[dd], z + super::DZ[dd]);
+                if super::DY[dd] != 0 { continue; }
+                let (w, h) = (self.g.get(nx, y, nz), self.g.get(nx, y + 1, nz));
+                if !wt()[h as usize] || self.g.stand16(nx, y, nz) != 0 && !(w != 0 && !wt()[w as usize]) { continue; }
+                if w != 0 && !wt()[w as usize] {
+                    // (only a loose block of its own, put there just now or before)
+                    if tb.loose[w as usize] != tb.loose[self.scaffold_state as usize] { continue; }
+                    let e = self.c.eye();
+                    if !self.find_break(nx, y, nz, e[0], e[1], e[2]) { continue; }
+                    let cl = self.click.clone();
+                    if !self.break_block(nx, y, nz, cl.ax, cl.ay, cl.az, 80) { continue; }
+                    if self.g.inside(nx, y, nz) { let i = self.g.idx(nx, y, nz); self.unmark_stray(i); self.cl.seal_cells.remove(&(i as i32)); self.cl.out_seals.remove(&(i as i32)); }
+                }
+                if self.g.stand16(nx, y, nz) < 0 { continue; }
+                let mut k = 0;
+                while k < 30 && !(self.cx() == nx && self.cz() == nz && (self.c.x() - nx as f64 - 0.5).abs() < 0.3 && (self.c.z() - nz as f64 - 0.5).abs() < 0.3) {
+                    self.c.look(super::yaw_to(nx as f64 + 0.5 - self.c.x(), nz as f64 + 0.5 - self.c.z()), 30.0);
+                    self.c.keys(true, false, false, false, false, false, false);
+                    self.tick();
+                    k += 1;
+                }
+                self.c.release_keys();
+                self.tick();
+                moved = self.cx() == nx && self.cz() == nz;
+            }
+            if !moved { break; }
+            let (ox, oz) = (x, z);
+            x = self.cx(); z = self.cz();
+            if water(self.g.get(ox, y, oz)) { let ib = self.g.in_box(ox, y, oz); if self.seal_water(ox, y, oz, ib) { self.cl.flood_seals += 1; } }
+        }
+        self.cl.unstrand_fails += 1;
+        if self.verbose { self.log(&format!("unstrand failed at {}", self.rel(self.cx(), self.cy(), self.cz()))); }
+        !water(self.g.get(self.cx(), self.cy(), self.cz()))
     }
 }

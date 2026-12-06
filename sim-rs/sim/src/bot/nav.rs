@@ -47,6 +47,14 @@ pub const C_PIT: i32 = 150;
 /// of any height: water breaks a fall) or out of it onto a bank at most one up
 pub const SWIM: u8 = 18;
 pub const C_SWIM: i32 = 14;
+/// (survival 2) SNOW (MCB_SNOWDIG): powder snow in the way is dug out with the shovel: into the column beside, its powder
+/// snow at feet and head height broken (floor solid), or broken from the head down to the first solid floor and a drop
+/// in (a pit, at most a harmless drop deep). Over a powder-snow floor a BRIDGE step first breaks the powder snow in the
+/// floor cell, then puts its loose block there. Never a stand in or on powder snow (SNOWGUARD: it is a hazard).
+pub const SNOW: u8 = 19;
+/// Nav.C_SNOW (MCB_SNOWDIG_COST, 6) per powder-snow cell broken; Nav.C_SNOWPIT (MCB_SNOWDIG_PIT, 30) for going down into a pit
+pub fn c_snow() -> i32 { static V: std::sync::OnceLock<i32> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var("MCB_SNOWDIG_COST").map(|v| v.parse().expect("MCB_SNOWDIG_COST")).unwrap_or(6)) }
+pub fn c_snowpit() -> i32 { static V: std::sync::OnceLock<i32> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var("MCB_SNOWDIG_PIT").map(|v| v.parse().expect("MCB_SNOWDIG_PIT")).unwrap_or(30)) }
 /// No limit on planned drops: the headless runs, where fall damage is off (`Rules::headless`).
 pub const NO_FALL_LIMIT: i32 = 1 << 20;
 /// Nav.landing's kinds
@@ -160,6 +168,9 @@ pub struct Nav {
     /// wall time spent searching (nanoseconds), for the speed breakdown
     pub search_ns: u64,
     pub virtual_stand: bool,
+    /// (survival 2) Nav.snowOn: whether this search offers snow steps (SNOW_DIG and not SNOW_LAST; `route` turns it on for
+    /// its second search with SNOW_LAST)
+    pub snow_on: bool,
     /// dry.rs: the loop of the search is run over a list of (cell, way of standing) only to see where each leads
     pub probe: bool,
     /// set by a caller that reads nothing of the search but found / not found (dry.rs may answer for it)
@@ -232,7 +243,7 @@ impl Nav {
             kept: Default::default(), k: 0, k_resume: false, k_was_resumed: false, key_here: -1, kept_pc: 0, k_budget: 0, new_expanded: 0,
             mine: false, effort: 1, blocked_edges: FiltSet::default(), nodes: vec![Node::default(); n], epoch: 0, fast: false, epoch16: 0, touch_limit: 0, touched: 0, heap: Vec::with_capacity(1024), front: NO_FRONT,
             scaffold_penalty: 40, tower_penalty: 3, perch_penalty: 0, towers_on: true, extra_effort: 0, expanded: 0, exhausted: false, stop_at: false, reached: -1, total_expanded: 0, searches: 0, search_ns: 0,
-            virtual_stand: false, probe: false, only_found: false, dry_off: false, once: false, once_after: 0, went_once: false, last_budget: 0, goal_any: Vec::new(), goal_xyz: Vec::new(), start_h: -1, path: Vec::new(), mv: Vec::new(), length: 0, goal_cost: 0, scaffold_moves: 0, tower_moves: 0, max_fall16: NO_FALL_LIMIT, tx: 0, ty: 0, tz: 0,
+            virtual_stand: false, snow_on: { let sw = crate::sw::sw(); sw.snow_dig && !sw.snow_last }, probe: false, only_found: false, dry_off: false, once: false, once_after: 0, went_once: false, last_budget: 0, goal_any: Vec::new(), goal_xyz: Vec::new(), start_h: -1, path: Vec::new(), mv: Vec::new(), length: 0, goal_cost: 0, scaffold_moves: 0, tower_moves: 0, max_fall16: NO_FALL_LIMIT, tx: 0, ty: 0, tz: 0,
         }
     }
 
@@ -952,6 +963,8 @@ impl Bot {
         // (Rules.maxFall16: NO_FALL_LIMIT in the depot, where every test against it below holds)
         let mf = self.nav.max_fall16;
         let swim = crate::sw::sw().swim;
+        let flood_seal = crate::sw::sw().flood_seal;
+        let snow_on = self.nav.snow_on;
         let mine = self.nav.mine;
         let l = self.g.pys;
         let pd: [isize; 4] = [self.g.pxs as isize, -(self.g.pxs as isize), self.g.pzs as isize, -(self.g.pzs as isize)];
@@ -1047,7 +1060,7 @@ impl Bot {
             let virtual_stand = how_i == PILLAR || how_i == BRIDGE || how_i == TBRIDGE || on_tower;
             self.nav.virtual_stand = virtual_stand;
             // a cell entered by digging or clearing holds scaffold now, but will be empty with the bot standing in it
-            let dug = how_i == DIG || how_i == CLEAR || how_i == MINE;
+            let dug = how_i == DIG || how_i == CLEAR || how_i == MINE || how_i == SNOW;
             // (where the bot sinks to by digging or mining, it stands on whatever is below: on a post or wall that is
             // half a block up, and the head room is wanted for that)
             let mut h = if virtual_stand { 0 } else if dug { if rv.a1 { 0.max(tb.col_top[self.g.get(x, y - 1, z) as usize] as i32 - 16) } else { 0 } } else { self.st::<F>(p, x, y, z) };
@@ -1074,7 +1087,11 @@ impl Bot {
             let here = self.cb::<F>(p, x, y, z);
             let up1 = self.cb::<F>(p + l, x, y + 1, z);
             let up2 = self.cb::<F>(p + 2 * l, x, y + 2, z);
-            let head_up = dug || up2 & N_PASS != 0;
+            // (SNOW: only what is dug is open; powder snow above the head stays)
+            let head_up = if how_i == SNOW { up2 & N_PASS != 0 } else { dug || up2 & N_PASS != 0 };
+            // (FLOOD_SEAL) no jump up a block while the feet are in water deeper than a thin film (26.2: the jump in water
+            // is a slow rise that ends short of the block's top)
+            let no_jump = flood_seal && !virtual_stand && !dug && super::surv::wade_deep(self.g.get(x, y, z));
             let floor_tower = on_tower || below & N_TOWER != 0;
             let on_scaffold = !virtual_stand && !floor_tower && h == 0 && below & N_SCAF != 0;
             let leave = if on_scaffold { C_ABANDON } else { 0 };
@@ -1110,11 +1127,11 @@ impl Bot {
                 if hl >= 0 {
                     let rise = hl - h;
                     if rise <= 9 { if if rise <= 0 { self.hc::<F>(nx, y, nz, h) } else { hl + 29 <= 32 || head_up } { self.rx::<F>(fc, ii, np, nx, y, nz, c + C_WALK, WALK); } }
-                    else if rise <= 19 && head_up { self.rx::<F>(fc, ii, np, nx, y, nz, c + C_JUMP, JUMP); }
+                    else if rise <= 19 && head_up && !no_jump { self.rx::<F>(fc, ii, np, nx, y, nz, c + C_JUMP, JUMP); }
                 } else if hu >= 0 {
                     let rise = 16 + hu - h;
                     if rise <= 9 { self.rx::<F>(fc, ii, np + l, nx, y + 1, nz, c + C_WALK, WALK); }
-                    else if rise <= 19 { self.rx::<F>(fc, ii, np + l, nx, y + 1, nz, c + C_JUMP, JUMP); }
+                    else if rise <= 19 && !no_jump { self.rx::<F>(fc, ii, np + l, nx, y + 1, nz, c + C_JUMP, JUMP); }
                     // (revision "minefence") What stands there can be stood on but is too high to get onto - a fence,
                     // a wall: a search that may break through may break through it. Before, such a block was never
                     // offered for breaking, and a bot fenced in stayed fenced in.
@@ -1127,6 +1144,8 @@ impl Bot {
                     if clearable {
                         let n = (s0 as i32) + (s1 as i32);
                         self.rx::<F>(fc, ii, np, nx, y, nz, c + C_WALK + n * C_CLEAR, CLEAR);
+                    } else if snow_on && h == 0 && self.snow_moves(ii, x, y, z, nx, nz, c, floor_tower, virtual_stand, sc_on) {
+                        // (relaxed inside)
                     } else if mine && self.mine_through(ii, nx, y, nz, c) {
                         // (relaxed inside)
                     } else if n0 & N_PASS != 0 && n1 & N_PASS != 0 && self.hc::<F>(nx, y, nz, h) {
@@ -1166,7 +1185,8 @@ impl Bot {
                         }
                         if sc_on && h == 0 && !step_down && !floor_tower && (virtual_stand || below & N_OUT_FULL != 0) {
                             let q = self.cb::<F>(np - l, nx, y - 1, nz);
-                            if q & N_AIR != 0 && (q & N_OPEN != 0 || self.scaffold_ok(nx, y - 1, nz)) {
+                            // (FLOOD_SEAL: over water too - the loose block goes into the water cell)
+                            if (q & N_AIR != 0 || (flood_seal && super::surv::water(self.g.get(nx, y - 1, nz)))) && (q & N_OPEN != 0 || self.scaffold_ok(nx, y - 1, nz)) {
                                 let sp = self.nav.scaffold_penalty;
                                 self.rx::<F>(fc, ii, np, nx, y, nz, c + C_BRIDGE + sp, BRIDGE);
                             }
@@ -1347,7 +1367,9 @@ impl Bot {
             if self.g.swim_cell(nx, y, nz) { let q = self.g.pidx(nx, y, nz); self.rx::<F>(fc, i, q, nx, y, nz, c + C_SWIM, SWIM); continue; }
             let s = self.g.stand16(nx, y, nz);
             if (0..=9).contains(&s) { let q = self.g.pidx(nx, y, nz); self.rx::<F>(fc, i, q, nx, y, nz, c + C_SWIM, SWIM); continue; }
-            if self.g.passable(x, y + 2, z) && self.g.stand16(nx, y + 1, nz) == 0 { let q = self.g.pidx(nx, y + 1, nz); self.rx::<F>(fc, i, q, nx, y + 1, nz, c + C_SWIM + C_JUMP, SWIM); }
+            // (surv2: no exit onto a bank one block up - in 26.2 the jump-out-of-water boost ends 0.1-0.27 short of its top;
+            // only with MCB_SWIMUP, the old behaviour; revision `surv` keeps it)
+            if (crate::sw::sw().stage < 7 || crate::sw::sw().swim_up) && self.g.passable(x, y + 2, z) && self.g.stand16(nx, y + 1, nz) == 0 { let q = self.g.pidx(nx, y + 1, nz); self.rx::<F>(fc, i, q, nx, y + 1, nz, c + C_SWIM + C_JUMP, SWIM); }
         }
     }
 
@@ -1440,6 +1462,76 @@ impl Bot {
         crate::bot::surv::wt()[s2] || 32 + t().any_bottom[s2] as i32 >= h + 29
     }
 
+
+    /// (survival 2) Nav.snowMoves (MCB_SNOWDIG): steps into column (nx,nz) beside (x,y,z) that break powder snow (see SNOW).
+    /// True if the column holds powder snow at feet or head height or in its floor (then nothing else is offered there).
+    /// `sc_on`: Java's `scaffoldOk != null` (the scaffold rule of this search; scaffold_ok itself is asked below).
+    #[allow(clippy::too_many_arguments)]
+    fn snow_moves(&mut self, i: i32, x: i32, y: i32, z: i32, nx: i32, nz: i32, c: i32, floor_tower: bool, virtual_stand: bool, sc_on: bool) -> bool {
+        use super::surv::{haz, powder};
+        let g = &self.g;
+        if !g.inside(nx, y - 1, nz) || !g.inside(nx, y + 1, nz) { return false; }
+        let (a, b, fl) = (g.get(nx, y, nz), g.get(nx, y + 1, nz), g.get(nx, y - 1, nz));
+        let (pa, pb, pf) = (powder(a), powder(b), powder(fl));
+        let tb = t();
+        let (cs, an) = (|s: u16| super::grid::col_top_s(s), |s: u16| super::grid::any_top_s(s));
+        let lava_margin = crate::sw::sw().lava_guard;
+        let cs_ = c_snow();
+        if !pa && !pb && !pf {
+            // up one: a solid block in the feet cell beside, powder snow above it (and maybe over the own head) dug out first
+            if g.passable(nx, y, nz) || !g.inside(nx, y + 2, nz) { return false; }
+            let (c1, own) = (g.get(nx, y + 2, nz), g.get(x, y + 2, z));
+            let (p1, po) = (powder(c1), powder(own));
+            if !pb && !p1 { return false; }
+            if !(pb || (g.passable(nx, y + 1, nz) && !haz(b))) || !(p1 || (g.passable(nx, y + 2, nz) && !haz(c1))) { return false; }
+            if !(po || g.passable(x, y + 2, z)) { return false; }
+            if cs(a) != 16 || an(a) != 16 || haz(a) || tb.interactive[a as usize] { return false; }
+            if (pb && self.under_box(nx, y + 1, nz)) || (p1 && self.under_box(nx, y + 2, nz)) || (po && self.under_box(x, y + 2, z)) { return true; }
+            if lava_margin && g.lava_near(nx, y + 1, nz) { return false; }
+            self.relax(i, nx, y + 1, nz, c + C_JUMP + ((pb as i32) + (p1 as i32) + (po as i32)) * cs_, SNOW);
+            return true;
+        }
+        if !(pa || (g.passable(nx, y, nz) && !haz(a))) || !(pb || (g.passable(nx, y + 1, nz) && !haz(b))) { return false; }
+        if tb.fluid[a as usize] || tb.fluid[b as usize] { return false; }
+        // (powder snow under the build's footprint, below its floor, stays: it carries the bottom layer's blocks while
+        // they are put on, and a tunnel there leaves holes under the build)
+        if (pa && self.under_box(nx, y, nz)) || (pb && self.under_box(nx, y + 1, nz)) { return pf || pa || pb; }
+        let mut n = (pa as i32) + (pb as i32);
+        if !pf {
+            // walk in on the solid floor once feet and head are dug free
+            if cs(fl) != 16 || an(fl) != 16 || haz(fl) { return false; }
+            if lava_margin && g.lava_near(nx, y, nz) { return false; }
+            self.relax(i, nx, y, nz, c + C_WALK + n * cs_, SNOW);
+            return true;
+        }
+        // over it: the floor cell's powder snow broken and a loose block put there (a bridge step)
+        if self.under_box(nx, y - 1, nz) { return true; }
+        if sc_on && !floor_tower && (virtual_stand || tb.out_full[self.g.get(x, y - 1, z) as usize]) && self.scaffold_ok(nx, y - 1, nz) {
+            let sp = self.nav.scaffold_penalty;
+            self.relax(i, nx, y, nz, c + C_BRIDGE + sp + (n + 1) * cs_, BRIDGE);
+        }
+        // into it: dug out from the head down to the first solid floor, and a drop in
+        if !virtual_stand {
+            let mut ty = y - 1;
+            while ty >= self.g.y0 && y - ty <= 8 {
+                let s = self.g.get(nx, ty, nz);
+                if powder(s) { if self.under_box(nx, ty, nz) { break; } n += 1; ty -= 1; continue; }
+                if s == 0 { ty -= 1; continue; }
+                if cs(s) != 16 || an(s) != 16 || haz(s) || tb.fluid[s as usize] { break; }
+                if (y - ty - 1) * 16 > self.nav.max_fall16 { break; }
+                if lava_margin && self.g.lava_near(nx, ty + 1, nz) { break; }
+                self.relax(i, nx, ty + 1, nz, c + C_DROP + (y - ty) / 2 + n * cs_ + c_snowpit(), SNOW);
+                break;
+            }
+        }
+        true
+    }
+
+    /// (survival 2) Nav.underBox: a cell under the build box's footprint, below its floor.
+    fn under_box(&self, x: i32, y: i32, z: i32) -> bool {
+        let g = &self.g;
+        y < g.oy && x >= g.ox && x < g.ox + g.sx && z >= g.oz && z < g.oz + g.sz
+    }
 
     fn mine_through(&mut self, from: i32, x: i32, y: i32, z: i32, c: i32) -> bool {
         if !self.g.inside(x, y, z) { return false; }

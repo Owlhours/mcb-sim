@@ -98,6 +98,105 @@ public final class Builder extends Supplies {
     /** (survival) MCB_CLEARSTOCK: a trip to the containers before clearing the box, so that the clearing (which digs into
      *  natural terrain) is done with temporary blocks at hand to climb back out. */
     static final boolean CLEAR_STOCK = Sw.env("MCB_CLEARSTOCK") != null;
+    /** FLOOD_SEAL (Body.FLOOD_SEAL): seal blocks put into water cells; the ones in the box are temporary (scaffold). */
+    public long floodSeals, floodSealFails, floodFills, floodFillFails;
+    final it.unimi.dsi.fastutil.ints.IntOpenHashSet fillTried = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+    final it.unimi.dsi.fastutil.ints.IntOpenHashSet sealCells = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+    private boolean sealing;
+    @Override protected void beforeBreak(int x, int y, int z, int before) {
+        // (only blocks of the box hold water back from it: outside, the bot breaks nothing but its own pieces, most of
+        // them put into water - taking them away gives the water back its cell)
+        if (sealing || !g.inBox(x, y, z) || floodSeals > 600) return;
+        boolean ownSeal = sealCells.contains(g.idx(x, y, z));
+        sealing = true;
+        try {
+            for (int d = 0; d < 6; d++) {
+                if (DY[d] < 0) continue;   // (water does not rise into the cell from below)
+                int nx = x + DX[d], ny = y + DY[d], nz = z + DZ[d];
+                if (!g.in(nx, ny, nz) || !StateInfo.water[g.get(nx, ny, nz)]) continue;
+                boolean inBox = g.inBox(nx, ny, nz);
+                // (taking one of its own seals in the box away: only the water outside the box is shut off again)
+                if (ownSeal && inBox) continue;
+                if (sealWater(nx, ny, nz, inBox)) floodSeals++; else floodSealFails++;
+            }
+        } finally { sealing = false; }
+    }
+
+    /** FLOOD_SEAL: a loose block into the water cell (x,y,z) from where the bot stands (ANYFACE: any neighbour face in
+     *  reach, such as the block about to be broken). */
+    boolean sealWater(int x, int y, int z, boolean inBox) {
+        if (count(scaffoldItem) == 0 || bodyIn(x, y, z)) return false;
+        Spec ss = spec(scaffoldState);
+        if (!tryPlace(x, y, z, scaffoldState, ss)) return false;
+        if (verbose) log("flood seal " + rel(x, y, z) + (inBox ? " (in the box)" : ""));
+        if (inBox) { addScaffold(x, y, z); sealCells.add(g.idx(x, y, z)); } else outSeals.add(g.idx(x, y, z));
+        return true;
+    }
+    /** FLOOD_SEAL: its seal blocks outside the box (they stay; only unstrand takes one away again). */
+    final it.unimi.dsi.fastutil.ints.IntOpenHashSet outSeals = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+    private boolean unstranding;
+    @Override protected boolean mayBreak(int x, int y, int z) {
+        return super.mayBreak(x, y, z) || (unstranding && g.in(x, y, z) && outSeals.contains(g.idx(x, y, z)));
+    }
+
+    /** FLOOD_SEAL: the bot stands in water (it ran into a dip, or the bot walked in) and cannot get to where it must:
+     *  a 26.2 player does not climb a block out of water. Every water cell in reach at the feet and the head level
+     *  but its own gets a loose block; flowing water in its own cell then drains. A source there: a filled cell
+     *  beside it is opened again, the bot steps into it and fills its old cell (the source is gone; what ran into
+     *  the new cell drains). True if the feet are dry at the end. */
+    public long unstrands, unstrandFails;
+    long lastUnstrand = -1000;
+    @Override boolean unstrand() {
+        int x = cx(), y = cy(), z = cz();
+        if (!StateInfo.water[g.get(x, y, z)] || count(scaffoldItem) == 0) return false;
+        if (StateInfo.water[g.get(x, y - 1, z)] || !g.in(x, y, z)) return false;   // (deep water: swimming)
+        if (verbose) log("unstrand: in water at " + rel(x, y, z));
+        unstranding = true;
+        try { return unstrand0(x, y, z); } finally { unstranding = false; }
+    }
+    private boolean unstrand0(int x, int y, int z) {
+        for (int round = 0; round < 3; round++) {
+            for (int dy = 1; dy >= 0; dy--) for (int dz = -3; dz <= 3; dz++) for (int dx = -3; dx <= 3; dx++) {
+                int nx = x + dx, ny = y + dy, nz = z + dz;
+                if ((dx == 0 && dz == 0) || !g.in(nx, ny, nz) || !StateInfo.water[g.get(nx, ny, nz)]) continue;
+                if (sealWater(nx, ny, nz, g.inBox(nx, ny, nz))) floodSeals++;
+            }
+            for (int k = 0; k < 40 && StateInfo.water[g.get(x, y, z)]; k++) tick();
+            if (!StateInfo.water[g.get(x, y, z)]) { unstrands++; stranded = false; settle(); return true; }
+            // a source under the bot: step aside into a neighbour it opens, then fill the old cell
+            boolean moved = false;
+            for (int d = 0; d < 4 && !moved; d++) {
+                int nx = x + DX[d], nz = z + DZ[d];
+                if (DY[d] != 0) continue;
+                int w = g.get(nx, y, nz), h = g.get(nx, y + 1, nz);
+                if (!StateInfo.walkThrough[h] || g.stand16(nx, y, nz) != 0 && !(w != 0 && !StateInfo.walkThrough[w])) continue;
+                if (w != 0 && !StateInfo.walkThrough[w]) {
+                    // (only a loose block of its own, put there just now or before)
+                    if (StateInfo.loose[w] != StateInfo.loose[scaffoldState]) continue;
+                    var e = c.eye();
+                    if (!findBreak(nx, y, nz, e.x, e.y, e.z, click)) continue;
+                    if (!breakBlock(nx, y, nz, click.ax, click.ay, click.az, 80)) continue;
+                    if (g.in(nx, y, nz)) { unmarkStray(g.idx(nx, y, nz)); sealCells.remove(g.idx(nx, y, nz)); outSeals.remove(g.idx(nx, y, nz)); }
+                }
+                if (g.stand16(nx, y, nz) < 0) continue;
+                for (int k = 0; k < 30 && !(cx() == nx && cz() == nz && Math.abs(c.x() - nx - 0.5) < 0.3 && Math.abs(c.z() - nz - 0.5) < 0.3); k++) {
+                    c.look(yawTo(nx + 0.5 - c.x(), nz + 0.5 - c.z()), 30f);
+                    c.keys(true, false, false, false, false, false, false);
+                    tick();
+                }
+                c.releaseKeys(); tick();
+                moved = cx() == nx && cz() == nz;
+            }
+            if (!moved) break;
+            int ox = x, oz = z;
+            x = cx(); z = cz();
+            if (StateInfo.water[g.get(ox, y, oz)] && sealWater(ox, y, oz, g.inBox(ox, y, oz))) floodSeals++;
+        }
+        unstrandFails++;
+        if (verbose) log("unstrand failed at " + rel(cx(), cy(), cz()));
+        return !StateInfo.water[g.get(cx(), cy(), cz())];
+    }
+
     public java.util.List<int[]> clearBox(java.util.function.IntPredicate allowed) {
         java.util.List<int[]> left = new java.util.ArrayList<>();
         if (CLEAR_STOCK) {
@@ -1308,7 +1407,7 @@ public final class Builder extends Supplies {
     /** (bridging experiment, instrument) per Nav move kind with any use: letter count/ticks. */
     String mvStats() {
         StringBuilder sb = new StringBuilder();
-        String L = "WJDPBdcMCSTGLHKXRG";
+        String L = "WJDPBdcMCSTGLHKXRGwn";
         for (int m = 0; m < 18; m++) if (moveCount[m] > 0) sb.append(L.charAt(m)).append(moveCount[m]).append('/').append(moveTicks[m]).append(' ');
         return sb.toString().trim();
     }
@@ -1428,6 +1527,21 @@ public final class Builder extends Supplies {
     static final boolean EAT = Sw.env("MCB_EAT") != null;
     /** MCB_SLEEP: at night go to the bed (Builder.bed), sleep; if the bed cannot be used, wait beside it until day. */
     static final boolean SLEEP = Sw.env("MCB_SLEEP") != null;
+    /** MCB_HUTNIGHT (no beds, 9b9t): at nightfall into the supply hut, the doorway walled off from inside with two
+     *  temporary blocks, the night waited out there; in the morning the blocks come down and work goes on. */
+    static final boolean HUTNIGHT = Sw.env("MCB_HUTNIGHT") != null;
+    public long hutNights, hutTicks;
+    /** MCB_TORCHES: where the bot stands outside the box (not a target cell, on a full floor that is not its own) and the
+     *  block light is under 8, it puts a torch at its feet (Builder.torchItem, from the kit): the paths and stands round
+     *  the build get lit, and no monster spawns there. */
+    static final boolean TORCHES = Sw.env("MCB_TORCHES") != null;
+    /** (survival) the torch item id; -1 none. */
+    public int torchItem = -1;
+    public long torchesPlaced;
+    /** MCB_FLEE (avoidance, not combat): hurt below 12 with a hostile mob within 6 blocks, the bot goes into the hut,
+     *  walls the doorway and waits until healed (18) with no hostile within 16, then goes back to work. */
+    static final boolean FLEE = Sw.env("MCB_FLEE") != null;
+    public long flees, fleeTicks;
     /** (survival) Items that are food (set by the runner). */
     public final java.util.Set<Integer> foods = new java.util.HashSet<>();
     /** (survival) The bed: head cell x,y,z and the cell to stand in beside it; null = none. */
@@ -1437,10 +1551,24 @@ public final class Builder extends Supplies {
     private boolean inCare, nightDone;
     /** (survival) What the runner calls after a respawn: eat / sleep if due. */
     public void careNow() { if (EAT || SLEEP) survivalCare(); }
+    /** (MCB_RECOVER, the survival runner after a death) Walks to (x, y, z) without temporary blocks; true if there. */
+    public boolean walkTo(int x, int y, int z, int maxExpand) {
+        if (cx() == x && cy() == y && cz() == z) return true;
+        boolean old = noScaffoldNav;
+        noScaffoldNav = true;
+        try { return search(x, y, z, maxExpand) && travel(); } finally { noScaffoldNav = old; }
+    }
+    /** (MCB_RECOVER) Stands still for n ticks (eats if due). */
+    public void idle(int n) {
+        c.releaseKeys();
+        for (int i = 0; i < n && !c.dead(); i++) tick();
+        if (EAT && !foods.isEmpty() && c.food() <= 14) eat();
+    }
     /** (SLEEP) From every route search (BuildState.careHook): at nightfall, once a night, when standing on the ground
      *  and not on a rope of temporary blocks, the trip to the bed. */
     @Override void careHook() {
-        if (!SLEEP || inCare || bed == null) return;
+        if (FLEE && !inCare && bed != null && bed.length >= 12 && fleeDue()) { inCare = true; try { hideInHut(false); } finally { inCare = false; } return; }
+        if (!(SLEEP || HUTNIGHT) || inCare || bed == null) return;
         if (!night()) { nightDone = false; return; }
         if (nightDone || !c.onGround() || !rope.isEmpty()) return;
         survivalCare();
@@ -1454,8 +1582,11 @@ public final class Builder extends Supplies {
 
     void survivalCare0() {
         if (EAT && !foods.isEmpty() && (c.food() <= 14 || (c.food() < 20 && c.health() < 14))) eat();
+        if (TORCHES && torchItem >= 0) torchHere();
+        if (FLEE && bed != null && bed.length >= 12 && fleeDue()) hideInHut(false);
         if (SLEEP && bed != null && night() && !nightDone) { nightDone = true; sleepTrip(); }
-        if (SLEEP && !night()) nightDone = false;
+        else if (HUTNIGHT && bed != null && bed.length >= 12 && night() && !nightDone) { nightDone = true; hutNight(); }
+        if ((SLEEP || HUTNIGHT) && !night()) nightDone = false;
     }
 
     boolean night() { long t = c.dayTime(); return (t >= 12542 && t < 23460) || c.thunder(); }
@@ -1504,8 +1635,69 @@ public final class Builder extends Supplies {
         if (Trace.sink != null) Trace.sink.event(ticks, "morning", Trace.NO, 0, 0, (ticks - t0) + " ticks");
     }
 
+    /** HUTNIGHT: bed[6..8] = the hut's cell just inside the door, bed[9..11] = the cell behind it to stand in. */
+    boolean fleeDue() { return c.health() < 12 && !c.dead() && c.hostilesNear(6) > 0; }
+
+    void hutNight() { hideInHut(true); }
+
+    /** Into the hut, doorway walled; night: until morning; flee: until healed and no hostile near (or 3000 ticks). */
+    void hideInHut(boolean forNight) {
+        if (!forNight) { flees++; }
+        long f0 = ticks;
+        if (!rope.isEmpty()) undoRope();
+        int dx = bed[6], dy = bed[7], dz = bed[8], sx = bed[9], sy = bed[10], sz = bed[11];
+        if (Trace.sink != null) Trace.sink.event(ticks, forNight ? "night" : "flee", sx, sy, sz, (forNight ? "into the hut at " : "hurt " + c.health() + ", hostiles near, into the hut at ") + c.dayTime());
+        long t0 = ticks;
+        if (!(cx() == sx && cy() == sy && cz() == sz) && !(search(sx, sy, sz, 20000) && travel())) { if (verbose) log("night: no way into the hut"); return; }
+        if (forNight) hutNights++;
+        boolean[] put = new boolean[2];
+        if (count(scaffoldItem) >= 2) for (int k = 0; k < 2; k++) put[k] = putTemp(dx, dy + k, dz);
+        long w0 = ticks;
+        while (!c.dead() && (forNight ? night() : (ticks - w0 < 3000 && (c.health() < 18 || c.hostilesNear(16) > 0)))) {
+            for (int w = 0; w < 100 && !c.dead() && (forNight ? night() : true); w++) tick();
+            if (EAT && !foods.isEmpty() && (c.food() <= 14 || (c.food() < 20 && c.health() < 14))) eat();
+            if (!forNight && HUTNIGHT && night()) forNight = true;   // (a flight that runs into the night: stay)
+        }
+        for (int k = 1; k >= 0; k--) if (put[k] && g.get(dx, dy + k, dz) != 0) {
+            var e = c.eye();
+            if (findBreak(dx, dy + k, dz, e.x, e.y, e.z, click)) breakBlock(dx, dy + k, dz, click.ax, click.ay, click.az, Math.max(40, breakTicks(g.get(dx, dy + k, dz)) * 2));
+        }
+        if (forNight) hutTicks += ticks - t0; else fleeTicks += ticks - f0;
+        if (Trace.sink != null) Trace.sink.event(ticks, "morning", Trace.NO, 0, 0, (ticks - t0) + " ticks");
+    }
+
+    void torchHere() {
+        if (!c.onGround() || count(torchItem) == 0) return;
+        int x = cx(), y = cy(), z = cz();
+        if (g.inBox(x, y, z) || !g.in(x, y - 1, z) || g.get(x, y, z) != 0 || c.blockLight(x, y, z) >= 8) return;
+        int f = g.get(x, y - 1, z);
+        if (!StateInfo.fullCube[f] || scaffold.contains(g.idx(x, y - 1, z)) || isSupplyChest(x, y - 1, z) || StateInfo.interactive[f]) return;
+        if (!hold(torchItem)) return;
+        c.look(c.yaw(), 90f);
+        c.forceHit(new mcb.game.Hit(x + 0.5, y, z + 0.5, 1, x, y - 1, z, false));
+        c.clickUse();
+        tick();
+        if (g.get(x, y, z) != 0) torchesPlaced++;
+    }
+
+    /** A temporary (loose) block into cell (x,y,z) from where the bot stands; true if it went in. */
+    boolean putTemp(int x, int y, int z) {
+        if (g.get(x, y, z) != 0 || !hold(scaffoldItem)) return false;
+        var e = c.eye();
+        if (!findClick(x, y, z, scaffoldState, null, e.x, e.y, e.z, false, 63, click)) return false;
+        c.look(click.yaw, click.pitch);
+        if (click.forced) c.forceHit(new mcb.game.Hit(click.ax, click.ay, click.az, click.face, click.nx, click.ny, click.nz, false));
+        c.clickUse();
+        tick();
+        if (g.get(x, y, z) == 0) { tick(); if (g.get(x, y, z) == 0) return false; }
+        placed++;
+        addScaffold(x, y, z);
+        return true;
+    }
+
     @Override void guardHealth() {
-        if (EAT || SLEEP) survivalCare();
+        if (EAT || SLEEP || HUTNIGHT || TORCHES) survivalCare();
+        if (Nav.SNOW_DIG && !c.dead()) snowEscape();
         if (c.health() >= 10 || c.dead()) return;
         retreats++;
         if (verbose && retreats <= 5) log("hurt (health " + c.health() + "): stepping aside to recover");
@@ -1660,6 +1852,17 @@ public final class Builder extends Supplies {
      *  the gate's far edge); otherwise the cell waits for the end, and then goes in either way round as before. */
     public long gateStrictPlaced, gateClose, gateLooseFallback;
 
+    /** (survival) MCB_CELLCLEAR: a target cell held by another block that can be broken by hand in reasonable time
+     *  (natural terrain the box clearing left: powder snow it could not reach, terrain uncovered later) is cleared from a
+     *  stance and then placed, instead of being skipped as "occupied by another block". */
+    static final boolean CELL_CLEAR = Sw.env("MCB_CELLCLEAR") != null;
+    public long cellCleared;
+    boolean cellClearable(int w) {
+        if (StateInfo.fluid[w] || StateInfo.technical[w] || StateInfo.secondary[w]) return false;
+        float h = StateInfo.destroyTime[w];
+        return h >= 0 && h <= 3.0f;
+    }
+
     int doCell0(int i) {
         if (WATCH != null && g.xOf(i) - g.ox == WATCH[0] && g.yOf(i) - g.oy == WATCH[1] && g.zOf(i) - g.oz == WATCH[2]) log("WATCH doCell: waitsForDoor=" + waitsForDoor(i) + " acceptTraps=" + acceptTraps + " deferred=" + deferred.contains(i));
         if (waitsForDoor(i)) { deferWhy = "door order"; return DEFER; }
@@ -1671,8 +1874,15 @@ public final class Builder extends Supplies {
         int t = g.tgt[i];
         Spec sp = spec(t);
         if (!sp.placeable) { skip(i, "cannot be placed by hand: " + StateInfo.descriptionId[t].replace("block.minecraft.", "")); return SKIP; }
+        // FLOOD_SEAL: water in the cell under a cell of the bottom layer (a dip below the floor the water ran into) is
+        // filled with a loose block first: the bottom layer needs a face there, and the bot a floor (it stays: outside the box)
+        if (FLOOD_SEAL && y == g.oy && g.in(x, y - 1, z) && StateInfo.water[g.get(x, y - 1, z)] && count(scaffoldItem) > 0 && fillTried.add(g.idx(x, y - 1, z))) {
+            // (the ground changed: a way to the chests may be there now)
+            if (attempt(x, y - 1, z, scaffoldState, spec(scaffoldState), false) == PLACED) { floodFills++; stranded = false; if (verbose) log("flood fill " + rel(x, y - 1, z)); }
+            else floodFillFails++;
+        }
         int w = g.cur[i];
-        if (w != 0) {
+        if (w != 0 && !(FLOOD_SEAL && StateInfo.water[w])) {
             if (scaffold.contains(i)) { long kept = keptForExit; if (!removeScaffold(i)) { if (keptForExit > kept) { deferWhy = "own way out stands in the cell"; return DEFER; } skip(i, "scaffold in the way"); if (!depot && RETRY_SCAF) skipScaffold.add(i); return SKIP; } }
             else if (sp.multi && StateInfo.block[w] == StateInfo.block[t]) { deferWhy = "top-up failed"; return topUp(x, y, z, t, sp) ? PLACED : DEFER; }
             else if (sp.content != ItemInfo.NONE && w == sp.first) { fillPot(x, y, z, t, sp); if (matches(g.get(x, y, z), t)) return PLACED; skip(i, "pot could not be filled"); return SKIP; }
@@ -1693,6 +1903,7 @@ public final class Builder extends Supplies {
                 if (matches(g.get(x, y, z), t)) return PLACED;
                 skip(i, "could not be set right"); return SKIP;
             }
+            else if (CELL_CLEAR && cellClearable(w) && clearCell(i) && g.cur[i] == 0) { cellCleared++; }   // (cleared: placed below)
             else { skip(i, "occupied by another block"); return SKIP; }
         }
         // ROPE_SEAL (with ROPE_STAY; on with MCB_ROPESEAL=1): the cell is where the top of the bot's own rope is
@@ -1702,6 +1913,8 @@ public final class Builder extends Supplies {
         if (looseNow < 12 && !stranded && !looseInStock()) askLow();
         if (count(sp.item) == 0 || (looseNow < 12 && !stranded && looseInStock())) {
             // cut off from the chests a moment ago: this cell waits; the way there is tried again later
+            // (FLOOD_SEAL: stuck in water - drained, the way is tried again at once)
+            if (FLOOD_SEAL && stranded && count(sp.item) == 0 && ticks - lastUnstrand > 200) { lastUnstrand = ticks; unstrand(); }
             if (stranded && count(sp.item) == 0 && ticks - strandedTick < 1200) { deferWhy = "stranded"; return DEFER; }
             mustFetch = sp.item;
             if (verbose) log("restock wanted: " + (count(sp.item) == 0 ? "no " + sp.item : "loose blocks low (" + count(scaffoldItem) + "/" + looseNow + ")") + " placed=" + placed + " for " + rel(x, y, z) + " free=" + freeSlots());
@@ -1821,6 +2034,9 @@ public final class Builder extends Supplies {
     int attempt(int x, int y, int z, int t, Spec sp, boolean mayEscape) {
         wantHeld = sp.item;
         sealRefused = false;
+        // (FLOOD_SEAL) the cell is where the bot wades in water it cannot jump out of: placing it from inside (a jump and a
+        // block under the feet) fails there - the water is drained first
+        if (FLOOD_SEAL && bodyIn(x, y, z) && Nav.wadeDeep(g.get(cx(), cy(), cz())) && ticks - lastUnstrand > 200) { lastUnstrand = ticks; unstrand(); }
         if (bodyIn(x, y, z)) {
             if (selfPlace(x, y, z, t, sp)) return PLACED;
         } else if (placeFromHere(x, y, z, t, sp)) return PLACED;
@@ -1836,6 +2052,11 @@ public final class Builder extends Supplies {
             if (mayEscape && st == null && dbgClick + dbgPillarClick > 0 && dbgNav == 0) {
                 if (++shutIn == 3) { unreachable.clear(); st = planStance(x, y, z, sp, false); }
             } else if (st != null) shutIn = 0;
+            // (FLOOD_SEAL) in water with no way anywhere: drained, the stance is looked for again
+            if (st == null && FLOOD_SEAL && ticks - lastUnstrand > 200 && StateInfo.water[g.get(cx(), cy(), cz())]) {
+                lastUnstrand = ticks;
+                if (unstrand()) st = Plan.ON ? planWeighed(x, y, z, sp) : planStance(x, y, z, sp, false);
+            }
             if (st == null) {
                 planFails++;
                 if (verbose && (planFails <= 12 || (TRACE && planFails < 400))) {
@@ -1862,7 +2083,7 @@ public final class Builder extends Supplies {
                 nav.towerPenalty = 60;
                 boolean ok2 = search(st.x, st.cap ? st.y - 1 : st.y, st.z, 40000);
                 StringBuilder sb = new StringBuilder("ALTROUTE ok=" + ok2 + " towers " + tm + " -> " + nav.towerMoves + " loose=" + nav.scaffoldMoves + " cost " + gc + " -> " + nav.goalCost + ":");
-                if (ok2) for (int k = 1; k < nav.length; k++) sb.append(' ').append("WJDPBdcMCSTGLHKXRG".charAt(nav.move[k]));
+                if (ok2) for (int k = 1; k < nav.length; k++) sb.append(' ').append("WJDPBdcMCSTGLHKXRGwn".charAt(nav.move[k]));
                 log(sb.toString());
                 nav.towerPenalty = tp;
                 search(st.x, st.cap ? st.y - 1 : st.y, st.z, 40000);

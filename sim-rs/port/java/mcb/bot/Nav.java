@@ -50,9 +50,37 @@ public final class Nav {
     /** GAP (gaps experiment, {@link Gap}): a jump straight across open columns onto ground at most one block up. */
     public static final byte GAP = 17;
     /** (survival) SWIM (MCB_SWIM, Grid.swimCell): a step through water at its surface, into it (from the bank, or a drop of any
-     *  height: water breaks a fall) or out of it onto a bank at most one up. */
+     *  height: water breaks a fall) or out of it onto a bank level with the water. */
     public static final byte SWIM = 18;
+    /** (FLOOD_SEAL) Water in the feet cell too deep to jump out of (a source, falling water, flowing levels 1-4: the
+     *  game's jump threshold is a fluid height of 0.4; level 5-7 is lower). */
+    private static boolean[] wadeDeep;
+    static boolean wadeDeep(int s) {
+        if (wadeDeep == null) {
+            boolean[] d = new boolean[StateInfo.N];
+            for (int k = 0; k < StateInfo.N; k++) {
+                if (!StateInfo.water[k]) continue;
+                String n = StateInfo.name(k);
+                d[k] = !(n.contains("level=5") || n.contains("level=6") || n.contains("level=7"));
+            }
+            wadeDeep = d;
+        }
+        return wadeDeep[s];
+    }
     public static final int C_SWIM = 14;
+    static final boolean SWIM_UP = Sw.env("MCB_SWIMUP") != null;
+    /** (survival) SNOW (MCB_SNOWDIG): powder snow in the way is dug out with the shovel: into the column beside, its powder
+     *  snow at feet and head height broken (floor solid), or broken from the head down to the first solid floor and a drop
+     *  in (a pit, at most a harmless drop deep). Over a powder-snow floor a BRIDGE step first breaks the powder snow in the
+     *  floor cell, then puts its loose block there. Never a stand in or on powder snow (SNOWGUARD: it is a hazard). */
+    public static final byte SNOW = 19;
+    public static final boolean SNOW_DIG = Sw.env("MCB_SNOWDIG") != null;
+    /** MCB_SNOWDIG=last: snow steps only in a second search, after one without them found no way (Moves.route). */
+    public static final boolean SNOW_LAST = "last".equals(Sw.env("MCB_SNOWDIG"));
+    /** Whether this search offers snow steps. */
+    public boolean snowOn = SNOW_DIG && !SNOW_LAST;
+    /** Per powder-snow cell broken (instant with the kit's shovel: aim + a tick); extra for going down into a pit. */
+    public static final int C_SNOW = Integer.parseInt(System.getenv().getOrDefault("MCB_SNOWDIG_COST", "6")), C_SNOWPIT = Integer.parseInt(System.getenv().getOrDefault("MCB_SNOWDIG_PIT", "30"));
     /** Whether gap jumps are offered (Gap.ON; the builder may switch them off for a search). */
     public boolean gapOn = Gap.ON;
     /** Asked once per search: whether gap jumps are allowed just now (BuildState: not in the clean-up). */
@@ -524,7 +552,7 @@ public final class Nav {
             boolean onTower = how[i] == TOWER || how[i] == WING || how[i] == STILT;
             virtualStand = how[i] == PILLAR || how[i] == BRIDGE || how[i] == TBRIDGE || onTower;
             // a cell entered by digging or clearing holds scaffold now, but will be empty with the bot standing in it
-            boolean dug = how[i] == DIG || how[i] == CLEAR || how[i] == MINE;
+            boolean dug = how[i] == DIG || how[i] == CLEAR || how[i] == MINE || how[i] == SNOW;
             // (where the bot sinks to by digging or mining, it stands on whatever is below: on a post or wall that
             // is half a block up, and the head room is wanted for that - a drop planned from the top of a fence
             // under a ceiling as if from the floor left the bot there for good)
@@ -542,6 +570,11 @@ public final class Nav {
             }
             boolean headUp = g.passable(x, y + 2, z) || (dug && g.passable(x, y + 3, z) && false);
             if (dug) headUp = true;
+            // (SNOW: only what is dug is open; powder snow above the head stays)
+            if (how[i] == SNOW) headUp = g.passable(x, y + 2, z);
+            // (FLOOD_SEAL) no jump up a block while the feet are in water deeper than a thin film (26.2: the jump in
+            // water is a slow rise that ends short of the block's top - the bot waded into dips and stayed there)
+            boolean noJump = Body.FLOOD_SEAL && !virtualStand && !dug && wadeDeep(g.get(x, y, z));
             boolean floorTower = onTower || g.isTower(x, y - 1, z);
             boolean onScaffold = !virtualStand && !floorTower && h == 0 && g.in(x, y - 1, z) && scaffold.contains(g.idx(x, y - 1, z));
             int leave = onScaffold ? C_ABANDON : 0;
@@ -568,11 +601,11 @@ public final class Nav {
                     int rise = hl - h;
                     // stepping up needs the head room on this side too
                     if (rise <= 9) { if (rise <= 0 ? headClear(nx, y, nz, h) : (hl + 29 <= 32 || headUp)) relax(i, nx, y, nz, c + C_WALK, WALK); }
-                    else if (rise <= 19 && headUp) relax(i, nx, y, nz, c + C_JUMP, JUMP);
+                    else if (rise <= 19 && headUp && !noJump) relax(i, nx, y, nz, c + C_JUMP, JUMP);
                 } else if (hu >= 0) {
                     int rise = 16 + hu - h;
                     if (rise <= 9) relax(i, nx, y + 1, nz, c + C_WALK, WALK);
-                    else if (rise <= 19) relax(i, nx, y + 1, nz, c + C_JUMP, JUMP);
+                    else if (rise <= 19 && !noJump) relax(i, nx, y + 1, nz, c + C_JUMP, JUMP);
                     // MINE_FENCE: what stands there can be stood on but is too high to get onto - a fence, a wall: a
                     // search that may break through may break through it. Before, such a block was never offered for
                     // breaking, and a bot fenced in stayed fenced in.
@@ -581,6 +614,8 @@ public final class Nav {
                     // own scaffolding in the way on level ground: take it down and walk on
                     int n = (isScaffold(nx, y, nz) ? 1 : 0) + (isScaffold(nx, y + 1, nz) ? 1 : 0);
                     relax(i, nx, y, nz, c + C_WALK + n * C_CLEAR, CLEAR);
+                } else if (snowOn && h == 0 && snowMoves(i, x, y, z, nx, nz, c, floorTower, scaffoldOk)) {
+                    // (relaxed inside)
                 } else if (mine != null && mineThrough(i, nx, y, nz, c)) {
                     // (relaxed inside)
                 } else if (g.passable(nx, y, nz) && g.passable(nx, y + 1, nz) && headClear(nx, y, nz, h)) {
@@ -611,7 +646,8 @@ public final class Nav {
                     }
                     // (a sneaking player is not held back at an edge that is only a step down, so no bridging there)
                     if (scaffoldOk != null && h == 0 && !stepDown && !floorTower
-                        && (virtualStand || Ray.fullOutline(g.get(x, y - 1, z))) && g.isAir(nx, y - 1, nz) && scaffoldOk.ok(nx, y - 1, nz)) {
+                        && (virtualStand || Ray.fullOutline(g.get(x, y - 1, z))) && (g.isAir(nx, y - 1, nz) || (Body.FLOOD_SEAL && StateInfo.water[g.get(nx, y - 1, nz)])) && scaffoldOk.ok(nx, y - 1, nz)) {
+                        // (FLOOD_SEAL: over water too - the loose block goes into the water cell)
                         relax(i, nx, y, nz, c + C_BRIDGE + scaffoldPenalty, BRIDGE);
                     }
                     // TBRIDGE: the cell below the neighbour is the build's own next block there: put it in and step on
@@ -768,7 +804,9 @@ public final class Nav {
             if (!g.in(nx, y, nz)) continue;
             if (g.swimCell(nx, y, nz)) { relax(i, nx, y, nz, c + C_SWIM, SWIM); continue; }
             if (s16(nx, y, nz) >= 0 && s16(nx, y, nz) <= 9) { relax(i, nx, y, nz, c + C_SWIM, SWIM); continue; }
-            if (g.passable(x, y + 2, z) && s16(nx, y + 1, nz) == 0) relax(i, nx, y + 1, nz, c + C_SWIM + C_JUMP, SWIM);
+            // (no exit onto a bank one block up: in 26.2 the jump-out-of-water boost ends 0.1-0.27 short of its top -
+            // live check ans-1; only with MCB_SWIMUP, the old behaviour)
+            if (SWIM_UP && g.passable(x, y + 2, z) && s16(nx, y + 1, nz) == 0) relax(i, nx, y + 1, nz, c + C_SWIM + C_JUMP, SWIM);
         }
     }
 
@@ -924,6 +962,64 @@ public final class Nav {
         return true;
     }
 
+
+    /** SNOW (MCB_SNOWDIG): steps into column (nx,nz) beside (x,y,z) that break powder snow (see SNOW). True if the column
+     *  holds powder snow at feet or head height or in its floor (then nothing else is offered there). */
+    private boolean snowMoves(int i, int x, int y, int z, int nx, int nz, int c, boolean floorTower, CellRule scaffoldOk) {
+        if (!g.in(nx, y - 1, nz) || !g.in(nx, y + 1, nz)) return false;
+        int a = g.get(nx, y, nz), b = g.get(nx, y + 1, nz), fl = g.get(nx, y - 1, nz);
+        boolean pa = StateInfo.powder[a], pb = StateInfo.powder[b], pf = StateInfo.powder[fl];
+        if (!pa && !pb && !pf) {
+            // up one: a solid block in the feet cell beside, powder snow above it (and maybe over the own head) dug out first
+            if (g.passable(nx, y, nz) || !g.in(nx, y + 2, nz)) return false;
+            int c1 = g.get(nx, y + 2, nz), own = g.get(x, y + 2, z);
+            boolean p1 = StateInfo.powder[c1], po = StateInfo.powder[own];
+            if (!pb && !p1) return false;
+            if (!(pb || (g.passable(nx, y + 1, nz) && !StateInfo.hazard[b])) || !(p1 || (g.passable(nx, y + 2, nz) && !StateInfo.hazard[c1]))) return false;
+            if (!(po || g.passable(x, y + 2, z))) return false;
+            if (Grid.colTopS(a) != 16 || Grid.anyTopS(a) != 16 || StateInfo.hazard[a] || StateInfo.interactive[a]) return false;
+            if ((pb && underBox(nx, y + 1, nz)) || (p1 && underBox(nx, y + 2, nz)) || (po && underBox(x, y + 2, z))) return true;
+            if (Grid.LAVA_MARGIN && g.lavaNear(nx, y + 1, nz)) return false;
+            relax(i, nx, y + 1, nz, c + C_JUMP + ((pb ? 1 : 0) + (p1 ? 1 : 0) + (po ? 1 : 0)) * C_SNOW, SNOW);
+            return true;
+        }
+        if (!(pa || (g.passable(nx, y, nz) && !StateInfo.hazard[a])) || !(pb || (g.passable(nx, y + 1, nz) && !StateInfo.hazard[b]))) return false;
+        if (StateInfo.fluid[a] || StateInfo.fluid[b]) return false;
+        // (powder snow under the build's footprint, below its floor, stays: it carries the bottom layer's blocks while
+        // they are put on, and a tunnel there leaves holes under the build)
+        if ((pa && underBox(nx, y, nz)) || (pb && underBox(nx, y + 1, nz))) return pf || pa || pb;
+        int n = (pa ? 1 : 0) + (pb ? 1 : 0);
+        if (!pf) {
+            // walk in on the solid floor once feet and head are dug free
+            if (Grid.colTopS(fl) != 16 || Grid.anyTopS(fl) != 16 || StateInfo.hazard[fl]) return false;
+            if (Grid.LAVA_MARGIN && g.lavaNear(nx, y, nz)) return false;
+            relax(i, nx, y, nz, c + C_WALK + n * C_SNOW, SNOW);
+            return true;
+        }
+        // over it: the floor cell's powder snow broken and a loose block put there (a bridge step)
+        if (underBox(nx, y - 1, nz)) return true;
+        if (scaffoldOk != null && !floorTower && (virtualStand || Ray.fullOutline(g.get(x, y - 1, z))) && scaffoldOk.ok(nx, y - 1, nz))
+            relax(i, nx, y, nz, c + C_BRIDGE + scaffoldPenalty + (n + 1) * C_SNOW, BRIDGE);
+        // into it: dug out from the head down to the first solid floor, and a drop in
+        if (!virtualStand) {
+            for (int ty = y - 1; ty >= g.y0 && y - ty <= 8; ty--) {
+                int s = g.get(nx, ty, nz);
+                if (StateInfo.powder[s]) { if (underBox(nx, ty, nz)) break; n++; continue; }
+                if (s == 0) continue;
+                if (Grid.colTopS(s) != 16 || Grid.anyTopS(s) != 16 || StateInfo.hazard[s] || StateInfo.fluid[s]) break;
+                if ((y - ty - 1) * 16 > maxFall16) break;
+                if (Grid.LAVA_MARGIN && g.lavaNear(nx, ty + 1, nz)) break;
+                relax(i, nx, ty + 1, nz, c + C_DROP + (y - ty) / 2 + n * C_SNOW + C_SNOWPIT, SNOW);
+                break;
+            }
+        }
+        return true;
+    }
+
+    /** SNOW: a cell under the build box's footprint, below its floor. */
+    private boolean underBox(int x, int y, int z) {
+        return y < g.oy && x >= g.ox && x < g.ox + g.sx && z >= g.oz && z < g.oz + g.sz;
+    }
 
     /** The two cells of column (x,z) at feet and head height hold nothing but scaffolding (at least one block of it) and there is a floor. */
     private boolean clearable(int x, int y, int z) {

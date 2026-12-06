@@ -91,7 +91,7 @@ impl Bot {
         self.scaffold_in_column[c] += 1;
         true
     }
-    fn unmark_stray(&mut self, i: usize) {
+    pub(super) fn unmark_stray(&mut self, i: usize) {
         if self.scaffold.remove(i as i32) {
             self.g.set_nav_flag(i, super::grid::N_SCAF, false);
             let c = self.col(self.g.x_of(i), self.g.z_of(i));

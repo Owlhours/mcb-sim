@@ -49,6 +49,25 @@ pub struct Cl {
     pub bed: Option<[i32; 6]>,
     pub meals: i64, pub sleeps: i64, pub night_waits: i64, pub night_ticks: i64,
     pub in_care: bool, pub night_done: bool,
+    // ---- survival round 2 (8322467)
+    /// (HUTNIGHT / FLEE) Builder.bed[6..12]: the hut's cell just inside the door, the cell behind it to stand in (Java:
+    /// `bed.length >= 12`; SurvivalRun.care sets it from round 2 on)
+    pub hut: Option<[i32; 6]>,
+    /// Builder.hutNights, hutTicks; flees, fleeTicks (FLEE); torchItem (TORCHES; None = -1), torchesPlaced
+    pub hut_nights: i64, pub hut_ticks: i64, pub flees: i64, pub flee_ticks: i64,
+    pub torch_item: Option<u16>, pub torches_placed: i64,
+    /// (SNOWDIG) Moves.snowDug, snowEscapes
+    pub snow_dug: i64, pub snow_escapes: i64,
+    /// (FLOOD_SEAL) Builder.floodSeals, floodSealFails, floodFills, floodFillFails, fillTried, sealCells, sealing,
+    /// outSeals, unstranding, unstrands, unstrandFails, lastUnstrand (None = Java's initial -1000)
+    pub flood_seals: i64, pub flood_seal_fails: i64, pub flood_fills: i64, pub flood_fill_fails: i64,
+    pub fill_tried: crate::fasthash::FastSet<i32>, pub seal_cells: crate::fasthash::FastSet<i32>, pub sealing: bool,
+    pub out_seals: crate::fasthash::FastSet<i32>, pub unstranding: bool, pub unstrands: i64, pub unstrand_fails: i64,
+    pub last_unstrand: Option<i64>,
+    /// (CELLCLEAR) Builder.cellCleared
+    pub cell_cleared: i64,
+    /// (RECOVER) Supplies.fetchOnly: restock0 fetches exactly this (pickUpAroundClimbing)
+    pub fetch_only: Option<Vec<(u16, i32)>>,
 }
 
 /// Body.nearTouch: vanilla vertical motion in a scaffolding column whose cells below to_y are climbable, from feet y,
@@ -218,10 +237,17 @@ impl Bot {
 
     /// BuildState.mayBreak (Rules.ownBlocksOnly): inside the build box (never a supply container), or one of the bot's
     /// own temporary blocks.
+    /// (Builder.mayBreak overrides it from round 2 on: FLOOD_SEAL's unstrand may also take its own seal blocks outside
+    /// the box away again)
     pub fn may_break(&self, x: i32, y: i32, z: i32) -> bool {
+        self.may_break0(x, y, z) || (self.cl.unstranding && self.g.inside(x, y, z) && self.cl.out_seals.contains(&(self.g.idx(x, y, z) as i32)))
+    }
+    fn may_break0(&self, x: i32, y: i32, z: i32) -> bool {
         if !self.rules.own_blocks_only { return true; }
         if self.is_supply_chest(x, y, z) { return false; }
         if self.g.in_box(x, y, z) { return true; }
+        // (SNOWDIG) powder snow in the way may be broken anywhere (it drops nothing; the judge looks only at the box)
+        if crate::sw::sw().snow_dig && super::surv::powder(self.g.get(x, y, z)) { return true; }
         self.g.inside(x, y, z) && self.scaffold.contains(self.g.idx(x, y, z) as i32)
     }
 
@@ -276,8 +302,10 @@ impl Bot {
 
     /// (survival, MCB_TOOLS) Body.holdTool: the kit tool that fits the block in hand, when it is carried.
     pub fn hold_tool(&mut self, state: u16) {
-        let k = super::surv::tool(state) as usize;
+        let mut k = super::surv::tool(state) as usize;
         let n = self.cl.tools.as_ref().map(|t| t.len()).unwrap_or(0);
+        // (FLOOD_SEAL) ice with the silk-touch axe: it drops itself and leaves no water behind
+        if crate::sw::sw().flood_seal && super::surv::ice(state) && n > 1 { k = 2; }
         if k == 0 || k > n { return; }
         let item = self.cl.tools.as_ref().unwrap()[k - 1];
         if self.held_item() == item || self.count(item) == 0 { return; }
@@ -333,8 +361,26 @@ impl Bot {
     /// (x, y, z), where the player died - everything there is its own. Walks to each item it sees, nearest first,
     /// without new temporary blocks; if it sees none, it first walks to the ground under the spot and looks again.
     /// Gives up on an item it cannot get to, and stops after max_ticks. Returns the number of items picked up.
-    /// (pickUpAroundClimbing, the second try with temporary blocks, is not ported: no runner the simulator follows calls it.)
     pub fn pick_up_around(&mut self, x: i32, y: i32, z: i32, r: f64, max_ticks: i64) -> i32 { self.pick_up_around_c(x, y, z, r, max_ticks, false) }
+
+    /// Supplies.pickUpAroundClimbing (MCB_RECOVER's third round): with temporary blocks, a load of them fetched first if
+    /// short; its way taken down afterwards. Returns the items no longer lying within r.
+    pub fn pick_up_around_climbing(&mut self, x: i32, y: i32, z: i32, r: f64, max_ticks: i64) -> i32 {
+        let start = self.ticks;
+        let before = self.lying_around(x, y, z, r);
+        if before == 0 { return 0; }
+        if self.loose_carried() < 32 && self.loose_in_stock() {
+            self.cl.fetch_only = Some(vec![(self.scaffold_item, 64)]);
+            self.restock0(0);
+            self.cl.fetch_only = None;
+            self.check_scaffold();
+        }
+        self.pick_up_around_c(x, y, z, r, 1.max(max_ticks - (self.ticks - start)), true);
+        if !self.rope.is_empty() { self.undo_rope(); }
+        // (what it put up on the way and could not take down with the rope: the build that follows does not know it)
+        if !self.scaffold.is_empty() { self.cleanup(); }
+        0.max(before - self.lying_around(x, y, z, r))
+    }
 
     fn pick_up_around_c(&mut self, x: i32, y: i32, z: i32, r: f64, max_ticks: i64, climb: bool) -> i32 {
         let start = self.ticks;
@@ -462,7 +508,7 @@ impl Bot {
     }
 
     /// Builder.clearCell
-    fn clear_cell(&mut self, i: usize) -> bool {
+    pub(super) fn clear_cell(&mut self, i: usize) -> bool {
         let (x, y, z) = (self.g.x_of(i), self.g.y_of(i), self.g.z_of(i));
         for _attempt in 0..3 {
             if !self.clear_wanted(i) { return true; }

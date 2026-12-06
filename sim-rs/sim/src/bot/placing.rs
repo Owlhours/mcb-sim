@@ -164,7 +164,7 @@ impl Bot {
             self.tick();
             let now = self.g.get(x, y, z);
             if wt { self.wlog(&format!("tryPlace: clicked; cell now {} (world {})", tb.name(now), tb.name(self.c.w.get(crate::geom::p(x, y, z))))); }
-            if now == 0 { self.failed_clicks += 1; continue; }
+            if now == 0 || (crate::sw::sw().flood_seal && super::surv::water(now)) { self.failed_clicks += 1; continue; }
             self.placed += 1;
             self.ev_placed(x, y, z);
             if !same_kind(now, tg) && tb.loose[now as usize] != tb.loose[sp.first as usize] && !shoot_for(now, tg) {

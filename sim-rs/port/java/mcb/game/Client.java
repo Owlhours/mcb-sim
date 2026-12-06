@@ -119,6 +119,10 @@ public interface Client {
     default boolean sleeping() { return false; }
     /** (survival) The player is using an item (eating). */
     default boolean usingItem() { return false; }
+    /** (survival) Block light (torches, lava, ...) at a cell, 0..15 (15 where it is not known). */
+    default int blockLight(int x, int y, int z) { return 15; }
+    /** (survival) Hostile mobs within r blocks of the player (the client sees them: entity list). */
+    default int hostilesNear(double r) { return 0; }
     /** (survival) A use click that hits no block uses the held item (eating, drinking, throwing); off by default. */
     default void allowItemUse(boolean on) { }
     /** What the bot is doing, for a status display. */

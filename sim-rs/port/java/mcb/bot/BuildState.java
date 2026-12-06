@@ -145,6 +145,8 @@ abstract class BuildState extends Body {
         if (!rules.ownBlocksOnly) return true;
         if (isSupplyChest(x, y, z)) return false;
         if (g.inBox(x, y, z)) return true;
+        // (SNOWDIG) powder snow in the way may be broken anywhere (it drops nothing; the judge looks only at the box)
+        if (Nav.SNOW_DIG && StateInfo.powder[g.get(x, y, z)]) return true;
         return g.in(x, y, z) && scaffold.contains(g.idx(x, y, z));
     }
 

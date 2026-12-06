@@ -115,7 +115,7 @@ impl Bot {
         self.c.changes = ch;
     }
 
-    pub fn idle(&mut self, n: i32) { self.c.release_keys(); for _ in 0..n { self.tick(); } }
+    // (Body.idle: Builder.idle overrides it from round 2 on, builder.rs; nothing else calls it)
 
     // ------------------------------------------------------------------ where am I
     #[inline]
@@ -572,6 +572,9 @@ impl Bot {
                 if self.ticks >= a && self.ticks <= b { eprintln!("{}", std::backtrace::Backtrace::force_capture()); }
             }
         }
+        // (survival 2) FLOOD_SEAL: water beside or above the block is shut off first (Builder.beforeBreak: a loose block
+        // into each water cell)
+        if crate::sw::sw().flood_seal { self.before_break(x, y, z, before); }
         if crate::sw::sw().tools && self.cl.tools.is_some() { self.hold_tool(before); }
         // ANYFACE: the attack goes at a forced hit on the face nearest the aim point
         let fh = if crate::sw::sw().anyface { Some(forced_break_hit(x, y, z, ax, ay, az)) } else { None };

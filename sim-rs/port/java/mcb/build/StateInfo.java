@@ -91,6 +91,8 @@ public final class StateInfo {
     public static boolean[] pistonBase;   // a piston or sticky piston (not its head)
     public static boolean[] machine;      // piston bases and heads, observers, slime and honey blocks: parts of machines
     public static boolean[] tnt, hopper, bamboo, bambooShoot, cobweb, ice, chain;
+    /** (survival) powder snow (MCB_SNOWGUARD / MCB_SNOWDIG). */
+    public static boolean[] powder;
 
     // ---- properties
     /** Chests: 0 single, 1 left, 2 right; the state's facing (face numbering), the same state as a single chest, and
@@ -137,7 +139,7 @@ public final class StateInfo {
         destroyTime = new float[n]; needsTool = new boolean[n]; firstState = new char[n];
         decorWide = new boolean[n]; gameMaster = new boolean[n];
         chest = new boolean[n]; door = new boolean[n]; handTrapdoor = new boolean[n]; fenceGate = new boolean[n]; pistonBase = new boolean[n];
-        machine = new boolean[n]; tnt = new boolean[n]; hopper = new boolean[n]; bamboo = new boolean[n]; bambooShoot = new boolean[n];
+        machine = new boolean[n]; powder = new boolean[n]; tnt = new boolean[n]; hopper = new boolean[n]; bamboo = new boolean[n]; bambooShoot = new boolean[n];
         cobweb = new boolean[n]; ice = new boolean[n]; chain = new boolean[n];
         chestType = new byte[n]; chestFacing = new byte[n]; chestLink = new byte[n]; chestSingle = new char[n];
         doorLower = new boolean[n]; doorHingeRight = new boolean[n]; doorFacing = new byte[n]; facing = new byte[n]; axis = new byte[n];

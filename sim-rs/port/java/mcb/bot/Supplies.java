@@ -18,6 +18,8 @@ import mcb.game.Oracle;
 
 /** Trips to the supply chests: what to carry for the work ahead, what to put back, in which order to fetch. */
 abstract class Supplies extends Scaffolds {
+    /** (FLOOD_SEAL) Builder.unstrand. */
+    boolean unstrand() { return false; }
     /** (survival env) Items the bot carries for itself (tools, food, the kit): never put back into a chest to make room. */
     public final java.util.Set<Integer> keep = new java.util.HashSet<>();
     Supplies(Client c, Grid g, Site site, Oracle oracle, Rules rules) { super(c, g, site, oracle, rules); }
@@ -664,6 +666,8 @@ abstract class Supplies extends Scaffolds {
                     nav.effort = 1;
                     ok = ok && travel();
                 }
+                // (FLOOD_SEAL) standing in water it cannot climb out of: drain it, then once more
+                if (!ok && FLOOD_SEAL && unstrand()) { ok = search(ax, ay, az, 200000) && travel(); }
                 if (!ok) {
                     if (verbose) {
                         StringBuilder sb2 = new StringBuilder("cannot reach chest; pos=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz) + " ground=" + c.onGround() + " stand=" + g.stand16(cx(), cy(), cz()) + " expanded=" + nav.expanded + " around (y+2..y-1; rows z-1..z+1, cols x-1..x+1):");

@@ -197,6 +197,11 @@ pub fn bowl_floor() -> bool {
 /// How far the feet sink into a hopper's bowl.
 pub const BOWL: f64 = 5.0 / 16.0;
 
+/// Grid.colTopS / anyTopS: the top of a state's collision shape over its whole column / its highest point, in sixteenths,
+/// as the bot's footing sees them.
+pub fn col_top_s(s: u16) -> i32 { tops(s as usize).0 as i32 }
+pub fn any_top_s(s: u16) -> i32 { tops(s as usize).1 as i32 }
+
 fn tops(s: usize) -> (i8, i8) {
     let tb = t();
     if (crate::rev::rev().hopper_floor || bowl_floor()) &&tb.kind(s as u16) == crate::kinds::Kind::HopperBlock { return (16, 16); }

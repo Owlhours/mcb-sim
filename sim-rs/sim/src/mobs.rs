@@ -401,3 +401,11 @@ pub fn open_sky(w: &World, x: i32, y: i32, z: i32) -> bool {
     }
     true
 }
+
+impl Mobs {
+    /// (survival round 2, surv2) The hooks the bot side reads and sets: the number of engaging mobs present (they are
+    /// round the bot in this model: Client.hostilesNear and SurvivalRun.hostileNear read it, see survrun.rs) and the
+    /// in-hut hit acceptance `hit.hutmult` (MCB_HUTNIGHT's walled doorway sets it to `hit.hutmult_walled` while both door
+    /// cells are shut: sim.rs `Sim::tick`, `World::hut_wall`).
+    pub fn hooks(&mut self) -> (usize, &mut f64) { (self.mobs.len(), &mut self.p.hut_hit) }
+}

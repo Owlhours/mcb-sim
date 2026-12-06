@@ -60,7 +60,7 @@ impl Bot {
         n.clamp(1, t().items[plant as usize].stack as i32)
     }
 
-    fn restock0(&mut self, _from_layer: i32) {
+    pub(super) fn restock0(&mut self, _from_layer: i32) {
         let tb = t();
         self.loose_fails.clear();
         self.loose_blocked.clear();
@@ -226,6 +226,8 @@ impl Bot {
                 for k in &kinds { let cap = k.1 * st(k.0); if let Some(e) = need.0.iter_mut().find(|e| e.0 == k.0) { e.1 = e.1.min(cap); } }
             }
         }
+        // (RECOVER, pickUpAroundClimbing) Supplies.fetchOnly: exactly this
+        if let Some(fo) = self.cl.fetch_only.clone() { need.0.clear(); need.0.extend(fo); }
         let mut missing = Need::default();
         for &(it, v) in &need.0 { let m = v - self.count(it); if m > 0 { missing.put(it, m); } }
         if missing.0.is_empty() { return; }
@@ -278,6 +280,8 @@ impl Bot {
                     ok = ok && self.travel();
                     attempt += 1;
                 }
+                // (FLOOD_SEAL) standing in water it cannot climb out of: drain it, then once more
+                if !ok && crate::sw::sw().flood_seal && self.unstrand() { ok = self.search(ax, ay, az, 200000) && self.travel(); }
                 if !ok { self.stranded = true; self.stranded_tick = self.ticks; return; }
                 self.stranded = false;
             }

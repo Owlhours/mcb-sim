@@ -269,7 +269,7 @@ Supplies.collectDrops(int)	sim/src/bot/mi.rs::collect_drops	item entities not mo
 Supplies.collectFresh()	sim/src/bot/mi.rs::collect_fresh
 Supplies.collectDrops(int,boolean)	sim/src/bot/mi.rs::collect_drops	item entities not modelled (counted)
 Supplies.pickUpAround(int,int,int,double,long)	sim/src/bot/client.rs::pick_up_around
-Supplies.pickUpAroundClimbing(int,int,int,double,long)	-	client mod only (after a death, a second try with temporary blocks): no runner the simulator follows calls it
+Supplies.pickUpAroundClimbing(int,int,int,double,long)	sim/src/bot/client.rs::pick_up_around_climbing	(MCB_RECOVER's third pickup round)
 Supplies.lyingAround(int,int,int,double)	sim/src/bot/client.rs::lying_around
 Supplies.pickUpAround(int,int,int,double,long,boolean)	sim/src/bot/client.rs::pick_up_around_c
 Supplies.groundUnder(int,int,int)	sim/src/bot/client.rs::ground_under
@@ -302,3 +302,9 @@ Env.overworldClock()	-	the game side: World::day_ticks
 Env.clockTicks()	-	the game side: World::day_ticks
 Env.setClockTicks(long)	-	the game side: World::day_ticks
 Env.applySurvivalRules()	sim/src/survival.rs	the world half
+# ---- 8322467 (survival round 2, revision `surv2`)
+Body.beforeBreak(int,int,int,int)	sim/src/bot/builder.rs::before_break	empty in Body; Builder's override (FLOOD_SEAL)
+Body.idle(int)	sim/src/bot/builder.rs::idle	Builder's override (round 2); nothing else calls it
+Builder.mayBreak(int,int,int)	sim/src/bot/client.rs::may_break	the override (FLOOD_SEAL's unstrand) is folded into BuildState.mayBreak
+Supplies.unstrand()	sim/src/bot/builder.rs::unstrand	returns false in Supplies; Builder's override (FLOOD_SEAL)
+Nav.wadeDeep(int)	sim/src/bot/surv.rs::wade_deep	a state table

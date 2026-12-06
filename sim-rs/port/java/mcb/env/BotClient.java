@@ -2,6 +2,7 @@ package mcb.env;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import java.util.ArrayDeque;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.core.Direction;
@@ -189,6 +190,10 @@ public final class BotClient implements mcb.game.Client {
     @Override public boolean thunder() { return env.level.isThundering(); }
     @Override public boolean sleeping() { return player.isSleeping(); }
     @Override public boolean usingItem() { return player.isUsingItem(); }
+    @Override public int hostilesNear(double r) {
+        return env.level.getEntities((net.minecraft.world.entity.Entity) null, player.getBoundingBox().inflate(r), e -> e instanceof net.minecraft.world.entity.monster.Enemy && e.isAlive() && e.distanceTo(player) <= r).size();
+    }
+    @Override public int blockLight(int x, int y, int z) { return env.level.getBrightness(LightLayer.BLOCK, new BlockPos(x, y, z)); }
     @Override public void allowItemUse(boolean on) { itemUse = on; }
     /** (survival) A use click that hits no block uses the held item (Minecraft.startUseItem's item branch). */
     boolean itemUse;
@@ -212,8 +217,10 @@ public final class BotClient implements mcb.game.Client {
     @Override public int[] changes() { return changes; }
     @Override public void clearChanges() { nChanges = 0; }
 
+    /** MCB_RECOVER: items floating in water count as lying (seen and picked up; the bot swims to them with MCB_SWIM). */
+    static final boolean RECOVER_WATER = mcb.bot.Sw.env("MCB_RECOVER") != null;
     @Override public int[] lyingItems(double r) {
-        var list = player.level().getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, player.getBoundingBox().inflate(r), e -> e.isAlive() && e.onGround());
+        var list = player.level().getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, player.getBoundingBox().inflate(r), e -> e.isAlive() && (e.onGround() || RECOVER_WATER && e.isInWater()));
         int[] out = new int[list.size() * 5];
         int k = 0;
         for (var e : list) {

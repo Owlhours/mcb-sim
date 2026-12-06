@@ -109,6 +109,27 @@ pub struct Sw {
     pub swim: bool,
     /// SurvivalRun.FLOOD_GUARD (MCB_FLOODGUARD; the runner's clearable rule)
     pub flood_guard: bool,
+    // ---- survival round 2 (8322467, revision `surv2`): all off unless set
+    /// Builder.HUTNIGHT (MCB_HUTNIGHT): nights waited out in the supply hut, doorway walled
+    pub hut_night: bool,
+    /// Builder.TORCHES (MCB_TORCHES): a torch at the feet where the block light is under 8 (outside the box)
+    pub torches: bool,
+    /// Builder.FLEE (MCB_FLEE): hurt with hostiles near, into the walled hut until healed
+    pub flee: bool,
+    /// Body.FLOOD_SEAL (MCB_FLOODSEAL): water sealed before breaking, flooded dips filled, placing into water, bridges
+    /// over water, ice with silk touch, unstrand, no jump out of water deeper than a film
+    pub flood_seal: bool,
+    /// Nav.SNOW_DIG (MCB_SNOWDIG), Nav.SNOW_LAST (MCB_SNOWDIG=last)
+    pub snow_dig: bool,
+    pub snow_last: bool,
+    /// Builder.CELL_CLEAR (MCB_CELLCLEAR): a target cell held by a breakable block is cleared, then placed
+    pub cell_clear: bool,
+    /// Nav.SWIM_UP (MCB_SWIMUP): the old swim exit onto a bank one block up (gone in round 2 otherwise)
+    pub swim_up: bool,
+    /// SurvivalRun.RECOVER (MCB_RECOVER), JUDGE_KIT (MCB_RECOVER_JUDGE=kit), RECOVER_WAIT (MCB_RECOVER_WAIT)
+    pub recover: bool,
+    pub recover_judge_kit: bool,
+    pub recover_wait: bool,
 }
 
 fn var(name: &str) -> Option<String> { std::env::var(name).ok() }
@@ -203,6 +224,17 @@ fn make(stage: u8) -> Sw {
         clear_stock: stage >= 6 && e("MCB_CLEARSTOCK").is_some(),
         swim: stage >= 6 && e("MCB_SWIM").is_some(),
         flood_guard: stage >= 6 && e("MCB_FLOODGUARD").is_some(),
+        hut_night: stage >= 7 && e("MCB_HUTNIGHT").is_some(),
+        torches: stage >= 7 && e("MCB_TORCHES").is_some(),
+        flee: stage >= 7 && e("MCB_FLEE").is_some(),
+        flood_seal: stage >= 7 && e("MCB_FLOODSEAL").is_some(),
+        snow_dig: stage >= 7 && e("MCB_SNOWDIG").is_some(),
+        snow_last: stage >= 7 && e("MCB_SNOWDIG").as_deref() == Some("last"),
+        cell_clear: stage >= 7 && e("MCB_CELLCLEAR").is_some(),
+        swim_up: stage >= 7 && e("MCB_SWIMUP").is_some(),
+        recover: stage >= 7 && e("MCB_RECOVER").is_some(),
+        recover_judge_kit: stage >= 7 && e("MCB_RECOVER").is_some() && e("MCB_RECOVER_JUDGE").as_deref() == Some("kit"),
+        recover_wait: stage >= 7 && e("MCB_RECOVER").is_some() && e("MCB_RECOVER_WAIT").is_some(),
         anyface: stage >= 3 && e("MCB_ANYFACE").is_some(),
         anynear: stage >= 3 && e("MCB_ANYFACE").is_some() && e("MCB_ANYNEAR").is_some(),
         anylast: stage >= 3 && e("MCB_ANYFACE").is_some() && e("MCB_ANYLAST").is_some(),

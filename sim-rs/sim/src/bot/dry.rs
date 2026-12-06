@@ -39,7 +39,8 @@ use super::state::Bot;
 pub fn on() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // (off with gap jumps: a GAP move reads columns up to five away, outside a pocket's `dep`)
-    *V.get_or_init(|| (std::env::var_os("MCSIM_NO_DRYMEMO").is_none() || check()) && !super::gap::gsw().on)
+    // (off with SNOWDIG too: a snow step reads its column down through powder snow, up to 8 cells, outside `dep`)
+    *V.get_or_init(|| (std::env::var_os("MCSIM_NO_DRYMEMO").is_none() || check()) && !super::gap::gsw().on && !crate::sw::sw().snow_dig)
 }
 /// MCSIM_DRYCHECK: the real search runs as well; panic if it does not say what the pocket said.
 pub fn check() -> bool {

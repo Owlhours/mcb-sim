@@ -46,3 +46,16 @@ pub fn haz(s: u16) -> bool {
     static V: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
     V.get_or_init(|| table(|s| hazard(s) || guarded(s)))[s as usize]
 }
+
+/// StateInfo.powder (8322467): powder snow (SNOWGUARD / SNOWDIG).
+pub fn powder(s: u16) -> bool { crate::is_blk!(s, "powder_snow") }
+
+/// StateInfo.ice: ice (the block), as BlockFacts sets it.
+pub fn ice(s: u16) -> bool { crate::is_blk!(s, "ice") }
+
+/// (FLOOD_SEAL) Nav.wadeDeep: water in the feet cell too deep to jump out of - every `water` state but flowing levels
+/// 5-7 (Java tests the state's name for "level=5/6/7": a falling state is level 8-15, so it counts as deep).
+pub fn wade_deep(s: u16) -> bool {
+    static V: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    V.get_or_init(|| table(|s| water(s) && !{ let n = t().name(s); n.contains("level=5") || n.contains("level=6") || n.contains("level=7") }))[s as usize]
+}
