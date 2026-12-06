@@ -316,7 +316,7 @@ impl World {
 
 // ------------------------------------------------------------------------------------------------ drops with the kit tools
 /// What a block state drops when broken with a kit tool (data/drops_kit.tsv): per state, per tool (pickaxe, axe,
-/// shovel, hoe, shears) the (item, count) list and whether the loot is random. A missing file or state falls back to
+/// shovel, hoe, shears) the (item, count) list and whether the loot is random (a cell "=" repeats the cell before it). A missing file or state falls back to
 /// the hand drops of data/drops.tsv (the tool's enchantments ignored: approximated).
 pub struct KitDrops { pub items: Vec<[Vec<(u16, u8)>; 5]>, pub random: Vec<[bool; 5]>, pub loaded: bool }
 pub fn kit_drops() -> &'static KitDrops {
@@ -331,9 +331,13 @@ pub fn kit_drops() -> &'static KitDrops {
             let f: Vec<&str> = l.split('\t').collect();
             let id: usize = match f[0].parse() { Ok(v) => v, Err(_) => continue };
             if id >= tb.n { continue; }
+            let mut prev = "";
             for k in 0..5 {
-                let Some(col) = f.get(1 + k) else { continue };
-                let (list, rnd) = match col.strip_suffix('?') { Some(c) => (c, true), None => (*col, false) };
+                let Some(&col) = f.get(1 + k) else { continue };
+                // "=": the same as the column before (written so by tools/gen_kit_drops.py, which keeps the file small)
+                let col = if col == "=" { prev } else { col };
+                prev = col;
+                let (list, rnd) = match col.strip_suffix('?') { Some(c) => (c, true), None => (col, false) };
                 d.random[id][k] = rnd;
                 for e in list.split(',').filter(|e| !e.is_empty()) {
                     let (name, n) = e.split_once(':').unwrap();

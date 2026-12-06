@@ -198,7 +198,10 @@ for sid, blk, props in states:
     rows.append((sid, cols))
 with open(os.path.join(data, 'drops_kit.tsv'), 'w') as f:
     f.write('id\t' + '\t'.join(TOOLS) + '\n')
-    for sid, cols in rows: f.write(f'{sid}\t' + '\t'.join(cols) + '\n')
+    # a cell equal to the one before it is written "=" (the loader, rules/survival.rs kit_drops, repeats that cell): most
+    # states drop the same with every tool, and the file stays under the public tree's 2 MB limit
+    for sid, cols in rows:
+        f.write(f'{sid}\t' + '\t'.join('=' if k > 0 and c and c == cols[k - 1] else c for k, c in enumerate(cols)) + '\n')
 # ---- items the drops name (hand drops too)
 for v in hand.values():
     for e in v[0].split(','):
