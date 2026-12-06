@@ -45,7 +45,9 @@ pub fn max_stack(item: u16) -> i32 { t().items[item as usize].stack as i32 }
 
 /// What a block state drops when a player breaks it by hand: (item, count) pairs, whether it needs a tool, whether the
 /// loot is random (data/drops.tsv, written by harness DumpDrops from the 26.2 loot tables).
-pub struct Drops { pub items: Vec<Vec<(u16, u8)>>, pub random: Vec<bool> }
+/// `items` names only block items (the depot env as it always was: items without a block were not in the item
+/// table then), `full` every item (the survival env).
+pub struct Drops { pub items: Vec<Vec<(u16, u8)>>, pub random: Vec<bool>, pub full: Vec<Vec<(u16, u8)>> }
 pub fn drops() -> &'static Drops {
     static D: std::sync::OnceLock<Drops> = std::sync::OnceLock::new();
     D.get_or_init(|| {
@@ -54,6 +56,7 @@ pub fn drops() -> &'static Drops {
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let mut items = vec![Vec::new(); tb.n];
         let mut random = vec![false; tb.n];
+        let mut full = vec![Vec::new(); tb.n];
         for l in text.lines().skip(1) {
             let f: Vec<&str> = l.split('\t').collect();
             let id: usize = f[0].parse().unwrap();
@@ -62,10 +65,13 @@ pub fn drops() -> &'static Drops {
             if f[1] == "1" { continue; }   // (needs a tool: nothing by hand)
             for e in f[2].split(',').filter(|e| !e.is_empty()) {
                 let (name, n) = e.split_once(':').unwrap();
-                if let Some(&it) = tb.item_by_name.get(name) { items[id].push((it, n.parse().unwrap())); }
+                if let Some(&it) = tb.item_by_name.get(name) {
+                    full[id].push((it, n.parse().unwrap()));
+                    if !tb.items[it as usize].blocks.is_empty() { items[id].push((it, n.parse().unwrap())); }
+                }
             }
         }
-        Drops { items, random }
+        Drops { items, random, full }
     })
 }
 
@@ -112,7 +118,8 @@ impl World {
         let d = drops();
         if d.random[state as usize] { self.unmodelled += 1; }
         if self.containers.get(&q).map(|c| c.iter().any(|s| s.count > 0)).unwrap_or(false) { self.unmodelled += 1; }
-        for &(it, n) in d.items[state as usize].clone().iter() { self.pop_resource(q, it, n); }
+        let list = if self.survival { &d.full[state as usize] } else { &d.items[state as usize] };
+        for &(it, n) in list.clone().iter() { self.pop_resource(q, it, n); }
     }
 
     /// ItemEntity.tick for every item (after the falling blocks: both by creation order in the Java world; approximated).

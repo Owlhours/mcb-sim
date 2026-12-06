@@ -26,3 +26,77 @@
 - Check: `mcsim survsite /work/rows/survival/j0a/s0.*.tsv` (subcommand `survsite` in main.rs, code in survival.rs
   `survsite_main`). Result 2026-12-06: 39/39 rows identical (site_x site_z floor_y relief holes terrain_in_box
   tree_in_box water_in_box hut_chests hut_side), and hut min/max/bed identical to the 39 traces' `survival.hut`.
+
+## Survival world rules (`World::survival` on; all gated on it - the depot env is unchanged)
+Call order the run (BOT) should use, mirroring SurvivalRun after `hut.fill`:
+1. `survival::start_world(&mut site.world, wseed, seed)` (clock = MCB_SURV_TIME or 1000, clear weather for
+   `SplittableRandom(wseed*31+seed).nextInt(12000,180000)` ticks - checked against Java's SplittableRandom -, drops on).
+2. `Sim::new(world, hut.stand_x + 0.5, hut.floor_y, hut.stand_z + 0.5)`; `sim.pl.respawn = Some(bed_head)`.
+3. `survival::give_kit(&mut sim.pl)` (armour worn in `pl.armor` [head, chest, legs, feet], tools 35..30, carrots 29,
+   steak 28), then `survival::detrand_reset(&mut sim, seed ^ wseed)` (level random, randValue, player random, drop random).
+Things the bot half reads/calls:
+- `sim.food()`, `health()`, `dead()`, `day_time()` (day_ticks % 24000), `thunder()` (= Level.isThundering: thunder x rain
+  level > 0.9), `sleeping()`, `using_item()`, `allow_item_use(on)`.
+- `sim.w.is_dark_outside()` (night_ticks), `sim.w.is_raining()` (rain_ticks), `sim.pl.in_fluid(&w, false)` (isInWater:
+  water_ticks), `sim.pl.eye_in_water(&w)` (isUnderWater-ish: under_ticks), `sim.pl.air` (min_air).
+- `sim.pl.last_damage`: the damage type name of the last hurt ("in_wall", "freeze", "drown", "starve", "lava", "on_fire",
+  "cactus", "hot_floor", "campfire", "sweet_berry_bush") for death_causes / damage_by (health deltas as Java's tickStats).
+- `sim.pl.equip_armor()` (SurvivalRun.equipArmor), `sim.pl.armor` / `offhand` for carriedAll.
+- Revive (SurvivalRun.revive) is the run's: set `pl.died=false, removed=false, death_time=0, health=20, food_level=20,
+  saturation=5, air=300, fire_ticks=0, fall_distance=0, vel=0`, `sim.admin_teleport(..)`.
+- Reset: `site.restore_snap0(&mut w)`, `site.hut.fill(&mut w, &site.stacks)`, remove `w.items` within 40 of the grid centre,
+  clear `pl.inv/armor/offhand`, `give_kit`, teleport, health/food full.
+- Eating: with `allow_item_use(true)` a use click that hits no block uses the held stack (food below 20 -> 32 ticks of
+  use, then nutrition/saturation added and one taken). Letting go of use (hold_use false) releases (stops eating).
+  `continue_attack` is skipped while using, `hold_use` does not restart use while using (BotClient).
+- Beds: a use click on the bed (head or foot) with survival on -> Player.startSleepInBed checks (dark outside, within 3/2/3
+  of head or foot, two free cells above, sets `pl.respawn`). The night skip happens in the next server tick after the
+  sleep counter reached 100: day_ticks -> next multiple of 24000, the player stands up (BedBlock.findStandUpPosition),
+  rain/thunder reset if raining. MCB_SURV_NOSKIP: never skips.
+- Mining: `Sim::destroy_progress_of` uses the held kit tool (netherite speed 9 on its mineable tag, shears 15/5/2,
+  efficiency +26 via `pl.mining_eff` which updates in the player tick - so one tick late after a slot change, as
+  LivingEntity.detectEquipmentUpdates - , correct tool -> /30 else /100, off ground /5, eye in water without the kit
+  helmet x0.2). Drops: `data/drops_kit.tsv` per tool (tools/gen_kit_drops.py from the 26.2 loot tables);
+  ClientRun/SurvivalRun's `clearable` bt formula is the bot's.
+- `rules::survival::{tool_of, held_tool, tool_speed, tool_correct, has_correct_tool, KIT...}` for the bot's TOOLS logic.
+
+### Important finding: no fall damage in the Java survival env
+BotPlayer is a ServerPlayer (client-authoritative), so Entity.move never calls checkFallDamage for it; only with
+MCB_HARNESS_FALLS (BotPlayer.aiStep -> doCheckFallDamage) are falls counted. The j0a traces' switches have no
+MCB_HARNESS_FALLS, so in Java the bot never takes fall damage and fallDistance stays 0 (maybeBackOffFromEdge's
+isAboveGround with fallDistance 0, as the sim already does). The sim does the same (no fall damage); `pl.harness_falls`
+reads MCB_HARNESS_FALLS but the doCheckFallDamage port is NOT written (open). Feather falling / protection numbers are in
+`rules::survival::after_armor_and_enchantments` for when it is.
+Also: ServerPlayer.checkMovementStatistics runs only from movement packets, which BotPlayer never sends: sprinting /
+swimming cost no exhaustion in Java. Exhaustion sources: jumps (0.05 / 0.2 sprint-jump), breaking with the right tool
+(0.005), damage types' exhaustion, natural regen (6 per heart / saturation spent).
+
+### Exactness / approximations
+- Exact by construction: FoodData (hard), regen, starvation, eating ticks and values, damage reduction (netherite 3/8/6/3,
+  toughness 3, protection IV x4, feather falling IV on boots, clamp 20 -> x0.2 at most), mining speed, the sky
+  light/darkness curve (Timelines keyframes + weather alpha blend), weather counters while clear, sleep counter,
+  night-skip time jump.
+- Approximated: the level random (weather draws after the first clear stretch: Java's level random is also drawn by the
+  spawning-chunk shuffle every tick and by random ticks); the player random (respiration air keeps, death-drop throws:
+  Java also draws it for sounds); the random-tick positions (Java's randValue LCG is reset by DETRAND, but Java advances
+  it only for sections holding randomly ticking blocks and in the chunk map's order - the sim visits every section of
+  the world box in its own order); the clock tick placement (assumed before the level tick: MinecraftServer source not
+  in the decompiled tree); fluids: no fluid physics/pushing (stage B) - only isInWater/eye-in-water tests for air,
+  extinguishing, the lava hurt (4, armour+protection apply) and 15 s of fire (on_fire 1 / 20 ticks, bypasses armour).
+- Random ticks modelled: leaf decay (persistent=false, distance 7 -> drop + remove; the distance updates after logs are
+  broken were already ported: LeavesBlock updateShape/tick), grass/mycelium -> dirt under a light-blocking full cube.
+  Not modelled: grass spread, snow/ice melt and snow accumulation in rain, crops/saplings/vines growth, lightning.
+- Kit drops: random loot (fortune on ores, leaves' saplings/sticks/apples with non-shears tools, seeds from grass) is
+  flagged and counts as `unmodelled`; the count written is the deterministic base.
+- Death: everything carried (36 slots, offhand, armour feet..head) thrown as item entities (pickup delay 40) when drops
+  are on (always in survival).
+- Not modelled: sweet berry bush / cactus contact are; magma, campfire, in_wall, freeze existed. Not: drowning in a
+  bubble column edge cases, fire from fire blocks (in_fire), suffocation in the sleeping pose, absorption, effects.
+- Items: non-block items appended to data/items.tsv (kit + drop items like coal, flint, stick, snowball...). The depot
+  hand-drop list (`Drops::items`) still ignores non-block items (as before); survival uses `Drops::full`.
+
+### Depot check
+`base/` (not committed) holds mcsim built from aa6ce30 and its rows on 16 builds (6 of sv43 + 10 of dev130):
+current rows identical except wall/cpu ms columns; capped env (MCSIM_CAP=256,64) identical on 5; place_check 0 FAIL,
+redstone_check 30/30, basic_check 65/66 (the one FAIL, "sign: ... opens the editor", fails the same with the main tree's
+/work/target/release/basic_check: pre-existing).
