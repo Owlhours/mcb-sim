@@ -18,6 +18,10 @@ mcsim surv <hash|list.txt> out.tsv --terrain /work/terrain [--java javarows.tsv]
   (`--java`) or an index (`--index`, made by `tools/termindex.py <terrain dir> "<rows glob>"`: build, wseed, file,
   site_x, site_z, floor_y). **Every build you want to simulate needs one Java run first** (any arm, any seed, mobs on
   or off) to pick the site and save the snapshot. After that the sim is free.
+- **World per seed**: the Java ladder runs seed k on world seed 1000 + k, so each Java run has its own site. To compare
+  with a Java campaign of several seeds, run the sim once per Java run's site: `--java` with that run's rows (they name
+  wseed and site; they win over DIR/index.tsv, an explicit `--index` wins over them), 8 sim seeds each, and compare
+  with `tools/sitecmp.py "<java glob>" "<sim globs>"` (matches rows by build and wseed).
 - Seeds: `MCB_SEED=s` (the bot's DetRand seed, the random ticks, the level random). Use ≥ 8 seeds per build: one sim
   seed is one draw, like one Java run.
 - Water: `MCB_SWIM=1` (the bot's swimming), `MCB_SURV_MOAT=1` (the moat site variant, read in `SurvSite::load`).
@@ -58,6 +62,11 @@ columns. `--rev surv` gives round 1's rows unchanged. Best set (no sleep):
 MCB_RECOVER MCB_RECOVER_WAIT =1, MCB_SNOWDIG=last`. Mobs-off agreement (r2b, 43 sv43 builds, 8 sim seeds vs 1 Java run):
 majority verdict 40/43, median ticks geo 0.96, sd(log) 0.20 - round 1's level. What is ported and approximated
 (hostilesNear from the mob model, the walled hut's `hit.hutmult_walled`, powder snow): /NOTES-r2.md.
+With mobs and on the moat, at each Java run's own site: moat (12 builds × 4 Java runs) per-site verdict 41/48, ticks
+geo 1.01 sd 0.29; mobs on (14 long builds × 4) verdict 13/14, deaths 0.36 vs Java 0.55 per run, nights in the walled
+hut 3.78 vs 3.77; best vs base arm (HUTNIGHT, RECOVER, ...) deaths +2.2 vs +4.3, damage +74 vs +141, passes −0.10
+vs −0.32 (all outside noise, about half Java's size). The sim strands in flooded dips more often than Java (8.6 % of
+moat runs vs 1/48) and never waits for RECOVER_WAIT (Java: 327 ticks per run).
 
 ## How well it agrees (round-1 bot, wseed 1000)
 Java does not repeat itself in this env even with mobs off on restored terrain and `MCB_DETRAND` (j0b vs j0c: exact
@@ -71,6 +80,8 @@ sim seeds vs Java runs per build.
 | B: water sites, MCB_SWIM, 2 Java runs | 12 | verdict 11/12; ticks geo 0.96 sd 0.26 (Java vs itself sd 0.55) |
 | B: moat, 2 Java runs | 12 | verdict 11/12; ticks geo 1.07 sd 0.29 (Java vs itself sd 0.32) |
 | C: arm effect b2 (no sleep) vs f5, held out | 20 | deaths +2.6 [1.5, 3.9] vs Java +3.9 [2.5, 5.3]; Spearman 0.81 (damage 0.78) |
+| round 2: moat, best set, 4 Java runs on their own sites | 12 (48 sites) | per site 41/48; ticks geo 1.01 sd 0.29 |
+| round 2: mobs on, best vs base, same sites | 14 | deaths +2.2 vs +4.3, damage +74 vs +141, pass −0.10 vs −0.32; Spearman 0.42 / 0.31 / 0.44 |
 
 See /work/REPORT.md (simsurv) for the full numbers, including mid-size builds and the sleep/no-sleep arms.
 
@@ -82,6 +93,12 @@ sky / under a block); each arriving mob copies a real Java mob's hit rate and st
 damage (Spearman ~0.8) but the levels are low (round-1 base bot: 2.6 deaths per run vs Java 4.1); skeletons,
 creepers and spiders are too mild when the bot does not sleep; phantoms have no Java data (placeholder). Site-specific
 spawn density (caves, canopy, badlands) is not modelled.
+
+**Round 2 specifics**: RECOVER_WAIT's "hostile at the death spot / at the bed" has no mob positions to look at, so
+the sim never waits; stranding in a 1–2-deep flooded dip (no swim exit one block up, unstrand only for wading water)
+happens ~4× as often as in Java (8.6 % of moat runs vs 1/48; the mechanism is Java's); the walled hut takes
+`hit.hutmult_walled` (0.0056) of the mean hit rate. Like Java, one site in 784 runs recurses without end in
+remove_scaffold/tunnel_to/undo_rope: the run ends with no row (Java's StackOverflowError).
 
 **The bot path diverges from Java's within a few hundred ticks**, as Java's diverges from itself: per-run rows never
 match exactly. Use ≥ 8 seeds and compare distributions.

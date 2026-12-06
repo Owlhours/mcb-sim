@@ -118,3 +118,15 @@ out of - no swim exit one block up in round 2, and unstrand only acts on wading 
   "mobs left behind at the death spot" (e.g. mobs present at the death leave the bot after the respawn).
 - No mobs-on round-2 Java rows yet (r2n*): deaths / rec_* columns not compared. The walled hut's `hit.hutmult_walled` is
   0.0 until mobfit fits it.
+
+## Validation with Java's round-2 rows (r2m, r2n, r2ns)
+Java seeds 1–4 run on world 1000 + seed: compare per site (`--java` that run's rows, `tools/sitecmp.py`). An earlier
+pass that put every sim run on the wseed-1000 site (DIR/index.tsv won over `--java`; fixed) looked far worse
+(moat 8/12, ticks geo 1.53 sd 0.74).
+- r2m moat: per site 41/48; sim pass 0.77 where Java passed, 0.19 where it failed; ticks geo 1.01 sd 0.29. Stranded
+  runs: sim 33/384, Java 1/48. 388ab487 (the FLOODSEAL loss above): Java fails it at wseed 1000 too, passes 3 other sites.
+- r2n/r2ns (mob params refit with their traces: hit.hutmult_walled 0.0056): verdict 13/14 (best), hut nights 3.78 vs
+  3.77, deaths 0.36 vs 0.55 (best), 2.56 vs 5.11 (base); arm effect deaths +2.17 vs +4.29, pass −0.10 vs −0.32.
+- rec_wait: Java 327 ticks per best run, sim 0 (open problem above stands).
+- 26e576ef wseed 1001 base seed 0: endless remove_scaffold -> break_block -> find_break -> tunnel_to -> undo_rope
+  recursion, a faithful port of Java's; ends as Java's StackOverflowError would (no row).
