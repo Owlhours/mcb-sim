@@ -11,8 +11,13 @@ shared; mcsim ~3 min per dev130 set, Java ~45-60 min per dev130 set).
   why it is not ported (`python3 sim-rs/tools/port.py check` must say `0 problems`).
 - Revisions: `mcsim run ... --rev <name>`; names after covertour: `qimprove` (7dc6b91), `q3c` (28fdee8), `sl` (a42b682),
   `m0` (7218257), `micro` (4f45fa8 = dfdcf6c), `354607e3` (354607e, stage 6: int2 - the deaths fixes, the hugefix supply
-  upkeep, CLIMBH scoped to the capped depot, TOPBAD; the default, alias `latest`). Older: `covertour` (= MCB Builder
+  upkeep, CLIMBH scoped to the capped depot, TOPBAD), `0387bc02` (0387bc0, stage 7: tests only - Scaffolds.ropeTaken /
+  ropeDropSince and Sw.resolve are extractions with the same behaviour, Sw.DEFAULTS as at stage 6; the default, alias
+  `latest`). Older: `covertour` (= MCB Builder
   7250ad0/eb9b62d) and the simulator-era names.
+- The snapshot (`port/java`) stays at 354607e: the members 0387bc02 added (Scaffolds.ropeTaken, inlined in `undo_rope`;
+  Scaffolds.ropeDropSince, inlined in `hung_way_back`; Sw.resolve, the rule of `env_at`) get their `map.tsv` lines when
+  the snapshot next moves (`port.py check` calls lines for members not in the snapshot stale).
 - Switches: `sim-rs/sim/src/sw.rs` - every Java switch with its `MCB_*` variable. `Sw.env` switches take their default
   from `Sw.DEFAULTS` of the revision (`default_of`: name, value, first stage). Plain `MCB_NO_X` / `MCB_X` switches read
   the variable directly, gated by the stage that brought them. Switches that are off by default and not ported are
