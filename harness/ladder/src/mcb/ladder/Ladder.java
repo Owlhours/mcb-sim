@@ -99,6 +99,7 @@ public final class Ladder {
                 if (surv) meta.putAll((Map<String, Object>) Class.forName("mcb.ladder.LadderSurv").getMethod("takeMeta").invoke(null));
                 meta.put("runner", surv ? "SurvivalRun" : client ? "ClientRun" : "BuildRun");
                 meta.put("env", mode); meta.put("loose", Integer.getInteger("loose", 256)); meta.put("scaf", Integer.getInteger("scaf", 64));
+                meta.putIfAbsent("build", h); meta.putIfAbsent("seed", seed); meta.put("rung", rung); meta.put("list", list.getFileName().toString());
                 mcb.headless.TraceWriter.finishPending(hdr, row, meta);
             }
         }
