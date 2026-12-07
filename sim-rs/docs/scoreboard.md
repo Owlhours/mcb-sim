@@ -49,6 +49,7 @@ Made with `tools/resultstable.py`.
 | m0 | lgfail57 | 64,64 | 1 | 1/1 | 1/1 |  |
 | micro | dev130 | 64,64 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 |
 | micro | dev130 | 4096,-4096 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 |
+| 354607e3 | dev130 | 4096,-4096 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 (fresh RunCorpus rows of 354607e; mcsim's rows the same as at `micro`) |
 
 Capped env (`MCSIM_CAP=256,64`, item entities modelled; m0, Java rows with MCB_DETRAND): realbench5 seeds 0 and 1 verdicts
 10/10, shap20 seed 0 4/4 (first 4 builds); no row exact. Seed 0 ticks 895a0944 93,981 / 94,588, 5753c5a2 367,987 / 368,035, bc49ece0 77,575 / 77,999, 08db1867

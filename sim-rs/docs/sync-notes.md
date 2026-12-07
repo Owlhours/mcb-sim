@@ -6,16 +6,25 @@ rows. This note says what to run, which files to read, and what is cheap or expe
 shared; mcsim ~3 min per dev130 set, Java ~45-60 min per dev130 set).
 
 ## 0. Where the port stands
-- `sim-rs/port/java/COMMIT` = the MCB Builder commit the Rust port follows (now `dfdcf6c`, micro head). `port/java/` is
+- `sim-rs/port/java/COMMIT` = the MCB Builder commit the Rust port follows (now `354607e`, micro head of 2026-12-06). `port/java/` is
   the Java snapshot (made by `sim-rs/tools/snapshot.sh`), `port/map.tsv` says where each Java member lives in Rust or
   why it is not ported (`python3 sim-rs/tools/port.py check` must say `0 problems`).
 - Revisions: `mcsim run ... --rev <name>`; names after covertour: `qimprove` (7dc6b91), `q3c` (28fdee8), `sl` (a42b682),
-  `m0` (7218257), `micro` (4f45fa8 = dfdcf6c, the default, alias `latest`). Older: `covertour` (= MCB Builder
+  `m0` (7218257), `micro` (4f45fa8 = dfdcf6c), `354607e3` (354607e, stage 6: int2 - the deaths fixes, the hugefix supply
+  upkeep, CLIMBH scoped to the capped depot, TOPBAD; the default, alias `latest`). Older: `covertour` (= MCB Builder
   7250ad0/eb9b62d) and the simulator-era names.
 - Switches: `sim-rs/sim/src/sw.rs` - every Java switch with its `MCB_*` variable. `Sw.env` switches take their default
   from `Sw.DEFAULTS` of the revision (`default_of`: name, value, first stage). Plain `MCB_NO_X` / `MCB_X` switches read
   the variable directly, gated by the stage that brought them. Switches that are off by default and not ported are
   refused (`not_ported` list in sw.rs; GAP sub-switches in `bot/gap.rs`).
+
+- What acts where (354607e3 on): the deaths fixes (CATCH, SAFEPUSH, EDGEGUARD, NARROWGUARD, HANGBREAK, FOOTFIX, LEANFIX,
+  SWEEPGUARD, TOPBAD, QUARRYWALK) act only where falls hurt - mcsim has no fall damage, so they have no Rust code
+  (map.tsv). The exception is STEPSAFE: it is not gated on fall damage, so the rope take-down's step-off fall on the
+  depot needs CATCH on and scaffolding carried. The supply upkeep (BOUND, BOUND_IDLE, DROPWATCH, QUARRY, UNDOPICK,
+  CLIMBH under CLIMBH_SCOPE, and STARVE / FUTILE / FALLGUARD / ROPEROOF, which are off) acts only with a finite supply
+  (`finite_supply`, which latches): the capped env (MCSIM_CAP). It is ported, but no Java capped rows of that commit
+  have checked it yet. KINDFIX is refused (it needs switchLoose, client only).
 
 ## 1. Find what changed (10 minutes)
 ```bash

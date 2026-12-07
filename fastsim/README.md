@@ -71,6 +71,7 @@ the capped or client env, small per-build effects. A win in fastsim is a hypothe
 | clean-up | `t_clean_dy` = 3 ticks a level of a piece's height (the walk up the build that fastsim's ways leave out) | `--cost t_clean_dy=0` |
 | gap jumps (GAP, on at head) | **not modelled**: neutral in the depot (Java 0.992 geo, summed 0.96) | - |
 | ROPESTAY, CLIMBSWEEP, SAFEUNDO, MINEFIX, STEPOFF, HANGGUARD | not modelled (finite supply / client only, or no counterpart) | - |
+| int2 (bot `354607e`): deaths fixes (CATCH, SAFEPUSH, EDGEGUARD, NARROWGUARD, HANGBREAK, STEPSAFE, FOOTFIX, LEANFIX, TOPBAD, QUARRYWALK), supply upkeep (BOUND, BOUND_IDLE, DROPWATCH, QUARRY, UNDOPICK), CLIMBH=12 scoped to the capped depot | **not modelled, no change**: the deaths fixes act only where falls hurt, and the supply upkeep and CLIMBH only with a finite supply. STEPSAFE touches only the rope's step-off fall, which fastsim has no counterpart for. mcsim's rows at `354607e3` on dev130 (4096,-4096) are the same as at `micro` | - |
 
 The 11-20 behaviour is approximately `--no-anyface --pace-min 0 --no-cover --no-near-clean --no-wings
 --no-fasttower --attach-pen 0 --old-eg --loose-helpers --free-climb --cost t_clean_dy=0 --no-rope-far`: on dev130 that gives the
