@@ -119,7 +119,7 @@ pub struct Sw {
 
 fn var(name: &str) -> Option<String> { std::env::var(name).ok() }
 
-/// Sw.DEFAULTS of the commit at `stage`.
+/// Sw.DEFAULTS of the commit at `stage`. (Stage 7, 0387bc02, has the DEFAULTS of stage 6: nothing new.)
 fn default_of(name: &str, stage: u8) -> Option<&'static str> {
     let d: &[(&str, &str, u8)] = &[
         ("MCB_NO_TAKEBACK", "1", 2), ("MCB_KEEP2", "1", 2), ("MCB_KEEP2_BACK", "1", 2), ("MCB_EG_SF2", "5", 2), ("MCB_EG_CAP", "1", 2), ("MCB_EG_SWEEP", "1", 2),
@@ -134,7 +134,7 @@ fn default_of(name: &str, stage: u8) -> Option<&'static str> {
     d.iter().find(|e| e.0 == name && stage >= e.2).map(|e| e.1)
 }
 
-/// Sw.env(name) at `stage` (None = off).
+/// Sw.env(name) at `stage` (None = off); Sw.resolve (0387bc02) is the same rule without the process environment.
 pub fn env_at(name: &str, stage: u8) -> Option<String> {
     if let Some(v) = var(name) { return if v == "off" { None } else { Some(v) }; }
     if var("MCB_STOCK").is_some() { return None; }

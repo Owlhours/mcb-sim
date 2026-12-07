@@ -18,7 +18,8 @@ pub struct Rev {
     /// The Java commits after `covertour` (= MCB Builder 7250ad0 / eb9b62d, where the bot moved to its own repository):
     /// 0 = covertour, 1 = `qimprove` (7dc6b91), 2 = `q3c` (28fdee8), 3 = `sl` (a42b682: + leftovers + scaffold), 4 = `m0`
     /// (7218257: + climb, descent, bridging, gaps, onmove, determinism, HANGGUARD), 5 = `micro` (4f45fa8 / dfdcf6c: GAP on), 6 = `354607e3` (micro
-    /// head of 2026-12-06: int2 - deaths fixes, hugefix supply upkeep, CLIMBH scoped to the capped depot, TOPBAD).
+    /// head of 2026-12-06: int2 - deaths fixes, hugefix supply upkeep, CLIMBH scoped to the capped depot, TOPBAD), 7 = `0387bc02` (tests only: Scaffolds.ropeTaken / ropeDropSince and Sw.resolve are
+    /// extractions with the same behaviour; Sw.DEFAULTS as at 6).
     /// The switches these commits brought are in `sw.rs` (`Sw.env` defaults by stage).
     pub stage: u8,
     /// at or after 2d9a193 (a's master of 2026-11-13: remembered ways out, hazards, last-resort placements, end game)
@@ -149,13 +150,14 @@ pub struct Rev {
 
 static REV: OnceLock<Rev> = OnceLock::new();
 
-pub const NAMES: [&str; 33] = ["f6b21f4", "2d9a193", "mend", "orphan", "close", "chain", "careful", "fewfloat", "escape", "askonce", "plankeep", "thoughtway", "repair", "ropefar", "excavate", "minefence", "lastbreak", "samefail", "weblate", "nearclean", "hungtower", "magmasneak", "nostrand", "dearbreak", "nostand", "walkway", "covertour", "qimprove", "q3c", "sl", "m0", "micro", "354607e3"];
+pub const NAMES: [&str; 34] = ["f6b21f4", "2d9a193", "mend", "orphan", "close", "chain", "careful", "fewfloat", "escape", "askonce", "plankeep", "thoughtway", "repair", "ropefar", "excavate", "minefence", "lastbreak", "samefail", "weblate", "nearclean", "hungtower", "magmasneak", "nostrand", "dearbreak", "nostand", "walkway", "covertour", "qimprove", "q3c", "sl", "m0", "micro", "354607e3", "0387bc02"];
 
 fn make(name: &str) -> Rev {
     // (the revisions after covertour have every flag of covertour; what they change is in sw.rs, by stage)
     let (stage, sname): (u8, &'static str) = match name { "qimprove" | "7dc6b91" => (1, "qimprove"), "q3c" | "28fdee8" => (2, "q3c"), "sl" | "a42b682" => (3, "sl"),
         "m0" | "7218257" => (4, "m0"), "micro" | "4f45fa8" | "dfdcf6c" => (5, "micro"),
-        "354607e3" | "354607e" | "latest" => (6, "354607e3"), _ => (0, "") };
+        "354607e3" | "354607e" => (6, "354607e3"),
+        "0387bc02" | "0387bc0" | "latest" => (7, "0387bc02"), _ => (0, "") };
     if stage > 0 { let mut r = make("covertour"); r.stage = stage; r.name = sname; return r; }
     let on = |v: &str| std::env::var_os(v).is_none();
     match name {

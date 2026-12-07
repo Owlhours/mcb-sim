@@ -202,6 +202,7 @@ impl Bot {
             }
             self.rope_undone += 1;
             // (354607e3) the entry itself, not the last one: a nested take-down above may have emptied or changed the rope
+            // (0387bc02: Scaffolds.ropeTaken, the same rope.remove(e) by identity)
             if s6 { if let Some(p) = self.rope.iter().position(|r| r[8] == e[8]) { self.rope.remove(p); } } else { self.rope.pop(); }
         }
         if !self.rope.is_empty() { self.rope_orphaned += self.rope.len() as i64; self.hd_rope_lost(2); self.rope.clear(); }
@@ -239,6 +240,7 @@ impl Bot {
         super::hungdiag::count("hung_way_pieces", self.scaffold_placed - p0);
         super::hungdiag::count("hung_way_ticks", self.ticks - t0);
         super::hungdiag::count("hung_way_rope_saved", n0 as i64);
+        // (Scaffolds.ropeDropSince, 0387bc02: nothing if the rope is no longer than n0)
         if self.rope.len() > n0 {
             let extra = self.rope.split_off(n0);
             self.rope_orphaned += extra.len() as i64;
