@@ -127,7 +127,7 @@ pub struct Bot {
     pub have_tower: bool,
     pub towers_off: bool,
     pub leaning: bool,
-    pub rope: Vec<[i32; 8]>,
+    pub rope: Vec<[i32; 9]>,   // (e[8]: a serial number - Java's rope.remove(e) removes that entry by identity)
     pub rope_undone: i64, pub rope_orphaned: i64,
     pub want_held: u16,
     pub gates_passed: i64,

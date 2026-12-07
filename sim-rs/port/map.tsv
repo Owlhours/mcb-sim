@@ -36,6 +36,8 @@
 @ignore	mcb/corpus
 @ignore	mcb/schem
 @ignore	mcb/env/FakeConnection.java
+@ignore	mcb/bot/Ckpt.java	(354607e3, hugefix checkpoints, timeline and dumps: diagnostics; Ckpt.cand(name, t) is crate::ckpt::armed(t) && the switch, Ckpt.armed is crate::ckpt::armed)
+@ignore	mcb/bot/Trace.java	(354607e3, MCB_REPLAY trace hooks: diagnostics, nothing decides on them)
 # not ported function by function (the Rust side re-implements what they do against its own world model):
 # a change in one of these shows up in `status` with the file to look at
 @loose	Client
@@ -91,8 +93,8 @@ Moves.relaxedCount	-	accessor
 Moves.shutCount	-	accessor
 Scaffolds.stubsLeft	-	accessor
 Scaffolds.unsafeCount	-	accessor
-Moves.sealsIn0	sim/src/bot/moves.rs::seals_in	the PARANOID branch (debugging) is not ported
-Moves.sealsIn	sim/src/bot/moves.rs::seals_in	wrapper for a WATCH log line
+Moves.sealsIn0	sim/src/bot/moves.rs::seals_in0	the PARANOID branch (debugging) is not ported
+Moves.sealsIn	sim/src/bot/moves.rs::seals_in	the WATCH log line is not ported; ROPE_ROOF (354607e3) is
 Scaffolds.removeScaffoldImpl	sim/src/bot/scaffolds.rs::remove_scaffold	the tries loop is remove_scaffold_tries (Java: try/finally around it)
 Scaffolds.removeTower	sim/src/bot/scaffolds.rs::remove_tower	the careful branch (MCB_CAREFUL) is remove_tower_carefully
 # ---- MCB Builder dfdcf6c (micro head): members added since covertour
@@ -286,3 +288,41 @@ Gap.envOr(String,String)	sim/src/bot/gap.rs::gsw
 Gap.reset()	-	diagnostics only (counters)
 Gap.stats()	-	diagnostics only (counters)
 Gap.stats0()	-	diagnostics only (counters)
+# ---- 354607e3 (int2: deaths fixes, hugefix supply upkeep, CLIMBH, TOPBAD, MCB_REPLAY)
+Body.safetyWouldPause(double)	-	client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchBucket(double)	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchLanding(double,double,double,boolean)	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchPredict(double)	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchWhere(boolean)	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchFall(double[])	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchBefore()	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchTicksLeft(double[])	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchStep()	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchLogLine(String)	-	diagnostics only (counters, profiles, log text)
+Body.catchAfter(float,float)	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchPlaced(int,int,int)	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.catchCounters()	-	diagnostics only (counters, profiles, log text)
+Body.friction(int)	-	EDGEGUARD: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.moveCode()	-	EDGEGUARD / TICKLOG: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.edgeGuard()	-	EDGEGUARD: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Body.moveTag()	-	diagnostics only (counters, profiles, log text)
+Body.notePause()	-	diagnostics only (counters, profiles, log text)
+Body.noteHurt(float,float)	-	diagnostics only (counters, profiles, log text)
+BuildState.hangBreak(int,int,int)	-	HANGBREAK (inside dangerousBreak): client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+BuildState.scaffoldDistanceWithout(int,int,int,int,int,int)	-	HANGBREAK: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+BuildState.deathCounters()	-	diagnostics only (counters, profiles, log text)
+BuildState.catchPlaced(int,int,int)	-	CATCH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Moves.roofsRope(int,int,int,int)	sim/src/bot/moves.rs::seals_in	ROPE_ROOF from where the bot stands: roofs_rope(.., cx, cy, cz) inside seals_in
+Moves.roofsRope(int,int,int,int,int,int,int)	sim/src/bot/moves.rs::roofs_rope	
+Moves.moveCode()	-	EDGEGUARD: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Moves.moveTag()	-	diagnostics only (counters, profiles, log text)
+Moves.LEAN_FIX_ON()	-	LEANFIX: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Moves.deathCounters()	-	diagnostics only (counters, profiles, log text)
+Moves.pushSafe(int,int,int,int)	-	SAFEPUSH: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Nav.narrowTop(int)	-	NARROWGUARD / HANGBREAK: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Nav.narrowExposed(int,int,int)	-	NARROWGUARD: client sites only: acts only where falls hurt (Rules.fallDamage); the simulated depot and capped env have none
+Scaffolds.deathCounters()	-	diagnostics only (counters, profiles, log text)
+Supplies.quarryCheck()	sim/src/bot/supplies.rs::quarry_check	quarry_check(0)
+Supplies.hugeCounters()	-	diagnostics only (counters, profiles, log text)
+Sw.defaultNames()	-	MCB_REPLAY: diagnostics
+Moves.climbHNow()	sim/src/bot/moves.rs::climb_h_now	

@@ -233,9 +233,20 @@ public final class Nav {
         return heuristicTo(x, y, z, tx, ty, tz);
     }
 
+    /** CLIMB_H (MCB_CLIMBH=1, pillar worker): height still to go is estimated at the cost of climbing a standing column
+     *  (C_CLIMB; MCB_CLIMBH=<n>: n a level; 12 measured), not of putting up a new one. With the new-column cost (16 a
+     *  level) the estimate at the foot of a
+     *  standing column is higher than a whole route with a new column beside it, so a column already there was never
+     *  found when the goal was high up (e57e139b: a 90-high new column one block from a 90-high standing one). */
+    public static final int CLIMB_H = Sw.env("MCB_CLIMBH") == null ? 0 : "1".equals(Sw.env("MCB_CLIMBH")) ? C_CLIMB : Integer.parseInt(Sw.env("MCB_CLIMBH"));
+
+    /** The CLIMB_H estimate in force for the next searches (Moves: off in the clean-up unless MCB_CLIMBH_CLEAN). */
+    public int climbH = CLIMB_H;
+    public static final boolean CLIMB_H_CLEAN = Sw.env("MCB_CLIMBH_CLEAN") != null;
+
     private int heuristicTo(int x, int y, int z, int tx, int ty, int tz) {
         int dy = ty - y;
-        return (mine != null ? 5 : 1) * (2 * (Math.abs(tx - x) + Math.abs(tz - z)) * C_WALK + (dy > 0 ? dy * (towersOn ? C_TOWER + towerPenalty : C_PILLAR + scaffoldPenalty) : -dy * 2));
+        return (mine != null ? 5 : 1) * (2 * (Math.abs(tx - x) + Math.abs(tz - z)) * C_WALK + (dy > 0 ? dy * (climbH > 0 ? climbH : towersOn ? C_TOWER + towerPenalty : C_PILLAR + scaffoldPenalty) : -dy * 2));
     }
 
     private void relax(int from, int x, int y, int z, int c, byte h) {
@@ -334,7 +345,45 @@ public final class Nav {
         return i;
     }
 
+    /**
+     * NARROWGUARD (deaths experiment, MCB_NARROWGUARD; only with capped drops, i.e. where falls hurt): no stand on a
+     * narrow top (an end rod, chain, lightning rod, fence or pane top: the block's outline is under half a block wide
+     * one way) when a side of it drops deeper than a capped drop. The player arrives with momentum, overshoots the
+     * post and falls (933080a4: a jump onto an end rod 26 above the ground).
+     */
+    static final boolean NARROW_GUARD = Sw.env("MCB_NARROWGUARD") != null;
+    public static long narrowRefused;
+    private static boolean[] NARROW;
+    static boolean narrowTop(int s) {
+        if (NARROW == null) {
+            boolean[] n = new boolean[StateInfo.outline.length];
+            for (int k = 0; k < n.length; k++) {
+                float[] b = StateInfo.outline[k];
+                if (b == null || b.length < 6 || StateInfo.walkThrough[k]) continue;
+                float x0 = 1, x1 = 0, z0 = 1, z1 = 0;
+                for (int j = 0; j + 5 < b.length; j += 6) { x0 = Math.min(x0, b[j]); z0 = Math.min(z0, b[j + 2]); x1 = Math.max(x1, b[j + 3]); z1 = Math.max(z1, b[j + 5]); }
+                n[k] = x1 - x0 < 0.5f || z1 - z0 < 0.5f;
+            }
+            NARROW = n;
+        }
+        return s >= 0 && s < NARROW.length && NARROW[s];
+    }
+    private boolean narrowExposed(int x, int y, int z) {
+        int a = g.get(x, y, z), b = g.get(x, y - 1, z);
+        if (!StateInfo.walkThrough[a] || !narrowTop(b)) return false;
+        int maxDrop = maxFall16 / 16;
+        for (int d = 0; d < 4; d++) {
+            int nx = x + (d == 0 ? 1 : d == 1 ? -1 : 0), nz = z + (d == 2 ? 1 : d == 3 ? -1 : 0);
+            if (!g.passable(nx, y, nz)) continue;   // (a wall that side)
+            boolean foot = false;
+            for (int yy = y; yy >= y - maxDrop - 1 && !foot; yy--) { if (g.stand16(nx, yy, nz) >= 0) foot = true; else if (!g.passable(nx, yy - 1, nz) && yy < y) foot = true; }
+            if (!foot) return true;
+        }
+        return false;
+    }
+
     private int s16(int x, int y, int z) {
+        if (NARROW_GUARD && maxFall16 != NO_FALL_LIMIT && narrowExposed(x, y, z)) { narrowRefused++; return -1; }
         int i = memoCell(x, y, z);
         if (i < 0) return g.stand16(x, y, z);
         int v = foot[i];

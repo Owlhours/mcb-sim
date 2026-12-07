@@ -68,12 +68,27 @@ impl Bot {
         else if st >= 1 && had > 0 && self.thrifty() { self.collect_drops(0, false); }
     }
 
+    /// A new piece of the bot's own way (Java `rope.add(new int[] {...})`), with its serial number in e[8].
+    pub fn rope_push(&mut self, e: [i32; 8]) {
+        self.mi.rope_serial += 1;
+        let mut r = [0i32; 9];
+        r[..8].copy_from_slice(&e);
+        r[8] = self.mi.rope_serial;
+        self.rope.push(r);
+    }
+
     fn undo_rope_impl(&mut self) {
         self.end_lean();
+        let s6 = crate::sw::sw().stage >= 6;
+        let mut last_kind = -1;
         while !self.rope.is_empty() {
             let e = self.rope[self.rope.len() - 1];
             let cell = e[7];
             if !self.scaffold.contains(cell) { self.rope.pop(); continue; }
+            // UNDO_PICK (354607e3, MCB_UNDOPICK; acts only with a finite supply): before the bot leaves a level by a pillar of
+            // its rope, its own drops lying on that level
+            if crate::sw::sw().undo_pick && e[0] == nav::PILLAR as i32 && last_kind != nav::PILLAR as i32 { self.undo_pick(); }
+            last_kind = e[0];
             let (bx, by, bz) = (self.g.x_of(cell as usize), self.g.y_of(cell as usize), self.g.z_of(cell as usize));
             let mut there = self.cx() == e[4] && self.cy() == e[5] && self.cz() == e[6] && self.c.on_ground();
             // (revision "ropefar"; MCSIM_ROPEFAR=<blocks>, 6) Pieces of the bot's own way that lie this far behind it are not walked
@@ -149,15 +164,22 @@ impl Bot {
             // STEP_OFF (sl, MCB_STEPOFF): the piece is the one the bot stands on and could not be taken: the bot steps off
             // to any stance it can walk to with nothing new put up and takes the piece from beside it; failing that (a
             // one-piece island), at nearly full health, from under the feet with one block more of fall allowed
-            if !ok && crate::sw::sw().step_off && self.scaffold.contains(cell) && self.c.on_ground() && self.cx() == bx && self.cy() == by + 1 && self.cz() == bz && !self.rope.is_empty() {
+            // (354607e3: not from inside another step-off - removeScaffold -> tunnelTo -> undoRope came back here for the
+            // same piece without end; `stepping_off` is only ever set from that revision on)
+            if !ok && crate::sw::sw().step_off && !self.mi.stepping_off && self.scaffold.contains(cell) && self.c.on_ground() && self.cx() == bx && self.cy() == by + 1 && self.cz() == bz && !self.rope.is_empty() {
                 let (nsn, kr) = (self.no_scaffold_nav, self.keep_rope);
                 self.no_scaffold_nav = true;
                 self.keep_rope = true;
+                if s6 { self.mi.stepping_off = true; }
                 self.mi.step_off_tries += 1;
                 ok = self.remove_scaffold(cell as usize);
                 self.no_scaffold_nav = nsn; self.keep_rope = kr;
+                self.mi.stepping_off = false;
+                // STEPSAFE (354607e3, MCB_STEPSAFE; not gated on fall damage, so the depot has it too): the one-block-more
+                // fall only where the catch covers it (CATCH on and scaffolding carried)
                 if !ok && self.scaffold.contains(cell) && self.c.on_ground() && self.cx() == bx && self.cy() == by + 1 && self.cz() == bz && self.c.pl.health >= 18.0
-                    && !(self.nostrand() && self.strands_without(cell as usize)) {
+                    && !(self.nostrand() && self.strands_without(cell as usize))
+                    && !self.step_safe_refuses() {
                     // (fallSlack16: only the fall-damage rule reads it, and the depot has none)
                     ok = self.break_underfoot(bx, by + 1, bz, bx, by, bz);
                     if ok { self.mi.step_off_falls += 1; }
@@ -179,9 +201,18 @@ impl Bot {
                 break;
             }
             self.rope_undone += 1;
-            self.rope.pop();
+            // (354607e3) the entry itself, not the last one: a nested take-down above may have emptied or changed the rope
+            if s6 { if let Some(p) = self.rope.iter().position(|r| r[8] == e[8]) { self.rope.remove(p); } } else { self.rope.pop(); }
         }
         if !self.rope.is_empty() { self.rope_orphaned += self.rope.len() as i64; self.hd_rope_lost(2); self.rope.clear(); }
+    }
+
+    /// Scaffolds.stepSafeRefuses (354607e3, STEPSAFE)
+    fn step_safe_refuses(&mut self) -> bool {
+        let sw = crate::sw::sw();
+        if !sw.step_safe || (sw.catch && self.c.pl.count(self.tower_item) > 0) { return false; }
+        self.mi.step_safe_refused += 1;
+        true
     }
 
     /// (candidate `hung`, MCSIM_CAND=hung; in the clean-up of a build behind its pace) The way back to the top of the
@@ -359,6 +390,18 @@ impl Bot {
         r
     }
 
+    /// Scaffolds.fallWithout (FALL_GUARD): how far the bot would fall with the block in `cell` gone.
+    fn fall_without(&mut self, cell: usize) -> i32 {
+        let was = self.g.cur[cell];
+        self.g.put(cell, 0);
+        let (cx, cz) = (self.cx(), self.cz());
+        let mut ty = self.cy();
+        while ty > self.g.y0 && self.g.stand16(cx, ty, cz) < 0 && self.g.passable(cx, ty, cz) { ty -= 1; }
+        let r = self.cy() - ty;
+        self.g.put(cell, was);
+        r
+    }
+
     fn remove_scaffold_tries(&mut self, i: usize) -> bool {
         let (x, y, z) = (self.g.x_of(i), self.g.y_of(i), self.g.z_of(i));
         for _attempt in 0..3 {
@@ -372,7 +415,10 @@ impl Bot {
             // both were broken from on top - the bot came down into a corridor between chests over a floor of hoppers,
             // into a hopper at the foot of a shaft of smokers, 17 blocks onto hoppers - and stayed there.
             if here_ok && self.nostrand() && self.c.on_ground() && self.cx() == x && self.cy() == y + 1 && self.cz() == z && self.strands_without(i) { here_ok = false; self.nostrand_kept += 1; }
+            // FALL_GUARD (354607e3, MCB_FALLGUARD, off): not from on top of it when the bot would then fall more than FALL_MAX
+            if here_ok && crate::sw::sw().fall_guard && self.c.on_ground() && self.fall_without(i) > crate::sw::sw().fall_max { here_ok = false; self.mi.fall_kept += 1; }
             if !here_ok { self.unsafe_spots += 1; self.bad_stand.insert(self.g.idx_raw(self.cx(), self.cy(), self.cz())); }
+            // (354607e3 TOP_BAD / TOP_BAD_PLAIN: act on a break refused by dangerousBreak, i.e. only where falls hurt - never here)
             if here_ok && self.find_break(x, y, z, e[0], e[1], e[2]) {
                 let cl = self.click.clone();
                 let bt = 80.max(self.break_ticks(self.g.get(x, y, z)));
@@ -479,6 +525,8 @@ impl Bot {
         let mut progress = false;
         let rv = crate::rev::rev();
         self.cleaning = true;
+        // (354607e3 CLIMBH: off in the clean-up unless MCB_CLIMBH_CLEAN)
+        if crate::sw::sw().stage >= 6 { self.nav.climb_h = if crate::sw::sw().climb_h_clean { self.climb_h_now() } else { 0 }; }
         // (candidate `odbp`: the same in a build behind its pace - what the clean-up's tries put up comes down while
         // the bot is still beside it, so it does not become the next round's pieces)
         let own_on = rv.own_down || self.sweep_mode >= 2 || (crate::cand::on("odbp") && crate::ckpt::armed(self.ticks) && self.behind_pace());
@@ -626,6 +674,7 @@ impl Bot {
         }
         if own_on && !self.own_down && self.scaf_log.len() > own_from { self.own_down_now(own_from); }
         self.cleaning = false;
+        if crate::sw::sw().stage >= 6 { self.nav.climb_h = self.climb_h_now(); }
     }
 
     /// (candidate `hungtower`, MCSIM_CAND=hungtower; in the clean-up of a build behind its pace) A try put up a column

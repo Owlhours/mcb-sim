@@ -715,6 +715,8 @@ impl Bot {
         if self.cy() != y || self.g.stand16(x, y, z) != 0 || !self.g.passable(x, y + 2, z) { return false; }
         let below = self.g.get(x, y - 1, z) as usize;
         if !tb.out_full[below] || tb.interactive[below] || tb.replaceable[below] { return false; }
+        // (354607e3 ROPE_ROOF, off: from the stance the bot ends up on, the block it puts under its feet)
+        if crate::sw::sw().rope_roof && self.roofs_rope(x, y, z, tg, x, y + 1, z) { self.mi.rope_roofs += 1; self.mi.rope_roof_self += 1; self.seal_refused = true; return false; }
         let mut yaw = self.c.yaw();
         if sp.table.is_some() {
             match self.straight_down_yaw(sp) { Some(f) => yaw = oracle::yaw_centre(f), None => return false }

@@ -76,7 +76,11 @@ public final class BuildRun {
         // every build uses the same site; it is wiped clean after each run
         int[] sxz = siteXZ(); int ox = sxz[0], oz = sxz[1];
         long ta = System.currentTimeMillis();
-        Site site = new Site(target, ox, Depot.groundTop(env, ox, oz), oz);
+        // (hugefix: MCB_QUARRY) a capped depot (finite supply) digs ground for loose blocks: dirt first, wider ground margin
+        int qm = mcb.bot.Sw.env("MCB_QUARRY") != null && looseSupply >= 0 ? Integer.parseInt(System.getenv().getOrDefault("MCB_QUARRY_MARGIN", "20")) : 0;
+        Site.QUARRY_DIRT = qm > 0;
+        Site site;
+        try { site = new Site(target, ox, Depot.groundTop(env, ox, oz), oz); } finally { Site.QUARRY_DIRT = false; }
         long tb = System.currentTimeMillis();
         if (!Depot.fitsWorld(env, site)) { out.status = "too tall for the world"; out.judge = Judge.judge(target, new char[target.ids.length]); return out; }
         int scaffoldCount = (int) Math.min(64L * 54 * 20, 64 * 27 + target.blocks * 3 + 64L * target.sy * 2);
@@ -85,8 +89,8 @@ public final class BuildRun {
         if (scaffoldingSupply >= 0) towerCount = scaffoldingSupply;
         Depot.setUp(env, site, scaffoldCount, towerCount);
         int depotDepth0 = Site.ROW_GAP + site.depotRows * Site.ROW_PITCH + 2;
-        int marginX0 = Math.max(6, site.depotCols * 2 - target.sx + 4);
-        env.pinSite(ox - marginX0, oz - depotDepth0, ox + target.sx + marginX0, oz + target.sz + 6, ox, oz - 2);
+        int marginX0 = Math.max(Math.max(6, site.depotCols * 2 - target.sx + 4), qm);
+        env.pinSite(ox - marginX0, oz - depotDepth0, ox + target.sx + marginX0, oz + target.sz + Math.max(6, qm), ox, oz - 2);
         long tc = System.currentTimeMillis();
         // MCB_SEED=k: the bot starts k blocks further along the front of the build. Nothing else changes, but the
         // whole run takes another course: the way to measure how much of a verdict is the build and how much is chance.
@@ -101,10 +105,15 @@ public final class BuildRun {
         client.clearChanges();
         int depotDepth = Site.ROW_GAP + site.depotRows * Site.ROW_PITCH + 2;
         int marginX = Math.max(6, site.depotCols * 2 - target.sx + 4);
+        // (hugefix: MCB_QUARRY) a wider margin of ground round the build to dig loose blocks from (qm above)
+        marginX = Math.max(marginX, qm);
         int ground = Block.getId(Blocks.GRASS_BLOCK.defaultBlockState());
         int top = Math.min(8, env.level.getMaxY() - (site.oy + target.sy));
-        Grid grid = new Grid(ox, site.oy, oz, target.sx, target.sy, target.sz, target.ids, marginX, depotDepth, 6, top, ground);
+        Grid grid = new Grid(ox, site.oy, oz, target.sx, target.sy, target.sz, target.ids, marginX, depotDepth, Math.max(6, qm), top, ground);
         long tSetup = System.currentTimeMillis() - t0;
+        // MCB_REPLAY: the trace writer watches the client and the planner from here on (nothing else changes)
+        TraceWriter tw = null;
+        if (TraceWriter.ON) { tw = new TraceWriter(env, client, site, target, grid); client.tap = tw; mcb.bot.Trace.sink = tw; mcb.bot.Trace.full = TraceWriter.FULL; }
         Builder b = new Builder(client, grid, site, oracle);
         current = b;
         b.maxTicks = tickLimit;
@@ -130,10 +139,16 @@ public final class BuildRun {
         // (scaffold experiment) ticks per activity and the new behaviours' counters, for the row's last column
         { StringBuilder sb = new StringBuilder(); for (var e : b.tickUse.entrySet()) sb.append(e.getKey().replace(' ', '_').replace(':', '_')).append(':').append(e.getValue()).append(','); sb.append(b.scafCounters()); lastActs = sb.toString(); }
         out.navStats += " busy[" + env.busyReport() + "] ticks full/idle=" + env.fullTicks + "/" + env.idleTicks + " hopperSkip/scans=" + env.hopperSkipTicks + "/" + env.hopperScans + " loadedChunks=" + env.level.getChunkSource().getLoadedChunksCount() + " entities=" + com.google.common.collect.Iterables.size(env.level.getAllEntities());
-        for (int i = 0; i < 5; i++) env.tickServer();
+        if (tw != null) try { tw.botDone(b, out); } catch (Throwable e) { tw = tw.drop("botDone", e); }
+        for (int i = 0; i < 5; i++) { env.tickServer(); if (tw != null) try { tw.settleTick(); } catch (Throwable e) { tw = tw.drop("settleTick", e); } }
         char[] snap = site.snapshot(mcb.mc.Convert.view(env.level));
         mcb.mc.GameSurvival surv = new mcb.mc.GameSurvival(env.level);
         out.judge = Judge.judge(target, snap, surv);
+        if (tw != null) try { tw.judged(out.judge, snap, surv); } catch (Throwable e) { tw = tw.drop("judged", e); }
+        if (tw != null) {
+            if (TraceWriter.deferWrite) TraceWriter.pending = tw;
+            else try { tw.write(null, null, new java.util.HashMap<>(java.util.Map.of("runner", "BuildRun"))); } catch (Throwable e) { TraceWriter.failed("trace not written", e); }
+        }
         out.decoration = Judge.decoration(target, snap, surv);
         if (verbose) System.out.println("PACKETS " + client.packetStats + " tracked=" + env.level.getChunkSource().chunkMap.isChunkTracked(client.player, (ox + 4) >> 4, 0));
         if (verbose) {

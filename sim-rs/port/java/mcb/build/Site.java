@@ -55,6 +55,9 @@ public final class Site {
 
     /** A depot site whose first air layer is oy (oy - 1 is the ground); {@code mcb.env.Depot.setUp} sets up and fills
      *  its chests. */
+    /** (hugefix: MCB_QUARRY) loose material dirt first: set by a runner whose depot holds a finite supply. */
+    public static boolean QUARRY_DIRT;
+
     public Site(Target target, int ox, int oy, int oz) {
         StateInfo.init();
         this.depot = true;
@@ -65,7 +68,10 @@ public final class Site {
         // scaffold material: a quick-to-break full cube that the target itself does not use
         boolean[] used = usedBlocks(target);
         String chosen = DEPOT_LOOSE[0];
-        for (String b : DEPOT_LOOSE) {
+        // (hugefix: MCB_QUARRY) dirt first, the block the ground gives when the bot digs it for more. Only where the
+        // supply is finite (the harness's capped depot sets QUARRY_DIRT); a plentiful depot keeps its loose block
+        String[] order = QUARRY_DIRT ? new String[] {"dirt", "moss_block", "pale_moss_block", "dried_kelp_block", "hay_block", "cobblestone"} : DEPOT_LOOSE;
+        for (String b : order) {
             if (!used[StateInfo.block[StateInfo.defaultState(b)]]) { chosen = b; break; }
         }
         this.scaffoldState = StateInfo.defaultState(chosen);

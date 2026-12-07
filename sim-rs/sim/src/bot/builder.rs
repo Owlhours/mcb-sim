@@ -540,6 +540,8 @@ impl Bot {
             if self.time_short() { if let Some(c) = self.causes.as_mut() { c.time_cut = true; } break; }
             // (candidate `covertour`) the spot nearby that serves the most cells first (cover.rs)
             if self.cover_tour() { guard = 0; continue; }
+            self.bound_check();   // (354607e3 hugefix: BOUND)
+            self.drop_watch();    // (354607e3 hugefix: DROPWATCH)
             let i = self.pick_next();
             if i < 0 {
                 if self.blocked.is_empty() { break; }
@@ -812,6 +814,7 @@ impl Bot {
             (kd, ks)
         } else { (Vec::new(), Vec::new()) };
         for _ in 0..n {
+            self.bound_check(); self.drop_watch();   // (354607e3 hugefix: BOUND, DROPWATCH in the passes over put-off cells too)
             let pos = (self.cx(), self.cy(), self.cz());
             let (bx, by, bz) = pos;
             let dist = |j: usize| (xs[j] - bx).abs() + (zs[j] - bz).abs() + 2 * (ys[j] - by).abs();

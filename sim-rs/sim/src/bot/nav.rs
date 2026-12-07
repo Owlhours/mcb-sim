@@ -133,6 +133,8 @@ pub struct Nav {
     pub front: i64,
     pub scaffold_penalty: i32,
     pub tower_penalty: i32,
+    /// (354607e3) Nav.climbH: the CLIMB_H estimate a level of height in force (0 = the usual one); starts at Nav.CLIMB_H
+    pub climb_h: i32,
     pub perch_penalty: i32,
     pub towers_on: bool,
     pub extra_effort: i32,
@@ -217,7 +219,7 @@ impl Nav {
         Nav {
             kept: Default::default(), k: 0, k_resume: false, k_was_resumed: false, key_here: -1, kept_pc: 0, k_budget: 0, new_expanded: 0,
             mine: false, effort: 1, blocked_edges: FiltSet::default(), nodes: vec![Node::default(); n], epoch: 0, fast: false, epoch16: 0, touch_limit: 0, touched: 0, heap: Vec::with_capacity(1024), front: NO_FRONT,
-            scaffold_penalty: 40, tower_penalty: 3, perch_penalty: 0, towers_on: true, extra_effort: 0, expanded: 0, exhausted: false, stop_at: false, reached: -1, total_expanded: 0, searches: 0, search_ns: 0,
+            scaffold_penalty: 40, tower_penalty: 3, climb_h: crate::sw::sw().climb_h, perch_penalty: 0, towers_on: true, extra_effort: 0, expanded: 0, exhausted: false, stop_at: false, reached: -1, total_expanded: 0, searches: 0, search_ns: 0,
             virtual_stand: false, probe: false, only_found: false, dry_off: false, once: false, once_after: 0, went_once: false, last_budget: 0, goal_any: Vec::new(), goal_xyz: Vec::new(), start_h: -1, path: Vec::new(), mv: Vec::new(), length: 0, goal_cost: 0, scaffold_moves: 0, tower_moves: 0, tx: 0, ty: 0, tz: 0,
         }
     }
@@ -321,7 +323,7 @@ impl Nav {
     fn heuristic_to(&self, x: i32, y: i32, z: i32, tx: i32, ty: i32, tz: i32) -> i32 {
         let dy = ty - y;
         (if self.mine { 5 } else { 1 }) * (2 * ((tx - x).abs() + (tz - z).abs()) * C_WALK
-            + if dy > 0 { dy * if self.towers_on { C_TOWER + self.tower_penalty } else { C_PILLAR + self.scaffold_penalty } } else { -dy * 2 })
+            + if dy > 0 { dy * if self.climb_h > 0 { self.climb_h } else if self.towers_on { C_TOWER + self.tower_penalty } else { C_PILLAR + self.scaffold_penalty } } else { -dy * 2 })
     }
 }
 
@@ -963,7 +965,7 @@ impl Bot {
         let (mx, mz) = ((1i32 << bx) - 1, (1i32 << self.g.bz) - 1);
         let (pxs, pzs) = (self.g.pxs, self.g.pzs);
         let h_mul = if mine { 5 } else { 1 };
-        let h_up = if self.nav.towers_on { C_TOWER + self.nav.tower_penalty } else { C_PILLAR + self.nav.scaffold_penalty };
+        let h_up = if self.nav.climb_h > 0 { self.nav.climb_h } else if self.nav.towers_on { C_TOWER + self.nav.tower_penalty } else { C_PILLAR + self.nav.scaffold_penalty };
         let stop_at = self.nav.stop_at;
         let mut once = false;
         let once_after = if probe { 0 } else { self.nav.once_after };

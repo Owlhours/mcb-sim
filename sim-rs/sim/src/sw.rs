@@ -90,6 +90,31 @@ pub struct Sw {
     pub attach_first: bool, pub attach_pen: i32, pub attach_minh: i32, pub attach_per: i32,
     /// Supplies.RESTOCK_GUARD (MCB_NO_RESTOCKGUARD)
     pub restock_guard: bool,
+    // ---- 354607e3 (int2: deaths fixes, hugefix supply upkeep, CLIMBH, TOPBAD). The deaths fixes (SAFEPUSH, EDGEGUARD,
+    // NARROWGUARD, HANGBREAK, FOOTFIX, LEANFIX, SWEEPGUARD, TOPBAD, QUARRYWALK) act only where falls hurt (client sites):
+    // no field here, see port/map.tsv. CATCH and STEPSAFE meet in the rope take-down's step-off fall, which the depot takes.
+    /// Body.CATCH (MCB_CATCH) - read only by STEPSAFE here (the catch itself acts only where falls hurt)
+    pub catch: bool,
+    /// Scaffolds.STEP_SAFE (MCB_STEPSAFE)
+    pub step_safe: bool,
+    /// Nav.CLIMB_H (MCB_CLIMBH: 1 = C_CLIMB, n = n a level; 0 off), Moves.CLIMB_H_SCOPE (MCB_CLIMBH_SCOPE), Nav.CLIMB_H_CLEAN (MCB_CLIMBH_CLEAN)
+    pub climb_h: i32, pub climb_h_scope: bool, pub climb_h_clean: bool,
+    /// Supplies BOUND (MCB_BOUND) with BOUND_FRAC, BOUND_LOW, BOUND_R, BOUND_GAP; BOUND_IDLE (MCB_BOUND_IDLE) with BOUND_IDLE_D
+    pub bound: bool, pub bound_frac: f64, pub bound_low: f64, pub bound_r: i32, pub bound_gap: i64, pub bound_idle: bool, pub bound_idle_d: i32,
+    /// Supplies DROPWATCH (MCB_DROPWATCH) with DW_GAP, DW_R
+    pub dropwatch: bool, pub dw_gap: i64, pub dw_r: f64,
+    /// Supplies QUARRY (MCB_QUARRY) with QUARRY_MIN, QUARRY_N, QUARRY_GAP; BuildRun's MCB_QUARRY_MARGIN (capped env only)
+    pub quarry: bool, pub quarry_min: i32, pub quarry_n: i32, pub quarry_gap: i64, pub quarry_margin: i32,
+    /// Supplies STARVE (MCB_STARVE, off) with STARVE_MIN, STARVE_STAND, STARVE_GAP
+    pub starve: bool, pub starve_min: i64, pub starve_stand: usize, pub starve_gap: i64,
+    /// Scaffolds.UNDO_PICK (MCB_UNDOPICK) with UNDO_PICK_R
+    pub undo_pick: bool, pub undo_pick_r: f64,
+    /// Scaffolds.FALL_GUARD (MCB_FALLGUARD, off) with FALL_MAX
+    pub fall_guard: bool, pub fall_max: i32,
+    /// Moves.FUTILE (MCB_FUTILE, off)
+    pub futile: bool,
+    /// Moves.ROPE_ROOF (MCB_ROPEROOF, off) with ROPE_ROOF_MIN
+    pub rope_roof: bool, pub rope_roof_min: usize,
 }
 
 fn var(name: &str) -> Option<String> { std::env::var(name).ok() }
@@ -102,6 +127,9 @@ fn default_of(name: &str, stage: u8) -> Option<&'static str> {
         ("MCB_ROPESTAY", "1", 4), ("MCB_SAFEUNDO", "1", 4), ("MCB_CLIMBSWEEP", "1", 4), ("MCB_MINEFIX", "1", 4),
         ("MCB_ATTACHFIRST", "1", 4), ("MCB_ATTACH_PEN", "1000", 4), ("MCB_ATTACH_MINH", "3", 4), ("MCB_HANGGUARD", "1", 4),
         ("MCB_GAP", "1", 5),
+        ("MCB_CATCH", "1", 6), ("MCB_SAFEPUSH", "1", 6), ("MCB_EDGEGUARD", "1", 6), ("MCB_NARROWGUARD", "1", 6), ("MCB_HANGBREAK", "1", 6), ("MCB_STEPSAFE", "1", 6),
+        ("MCB_FOOTFIX", "1", 6), ("MCB_LEANFIX", "1", 6), ("MCB_BOUND", "1", 6), ("MCB_BOUND_IDLE", "1", 6), ("MCB_DROPWATCH", "1", 6), ("MCB_QUARRY", "1", 6),
+        ("MCB_UNDOPICK", "1", 6), ("MCB_CLIMBH", "12", 6), ("MCB_CLIMBH_SCOPE", "1", 6), ("MCB_TOPBAD", "1", 6), ("MCB_TOPBAD_PLAIN", "1", 6), ("MCB_QUARRYWALK", "1", 6),
     ];
     d.iter().find(|e| e.0 == name && stage >= e.2).map(|e| e.1)
 }
@@ -114,6 +142,7 @@ pub fn env_at(name: &str, stage: u8) -> Option<String> {
 }
 
 fn int_or(name: &str, d: i64) -> i64 { var(name).and_then(|v| v.trim().parse().ok()).unwrap_or(d) }
+fn flt_or(name: &str, d: f64) -> f64 { var(name).and_then(|v| v.trim().parse().ok()).unwrap_or(d) }
 
 fn make(stage: u8) -> Sw {
     let off = |n: &str| var(n).is_none();   // MCB_NO_X: on unless set
@@ -121,6 +150,7 @@ fn make(stage: u8) -> Sw {
     let e = |n: &str| env_at(n, stage);
     let qi = stage >= 1;
     let q3 = stage >= 2;
+    let s6 = stage >= 6;
     let eg_sf2v = if q3 { e("MCB_EG_SF2") } else { None };
     let s = Sw {
         stage,
@@ -177,10 +207,28 @@ fn make(stage: u8) -> Sw {
         anyface: stage >= 3 && e("MCB_ANYFACE").is_some(),
         anynear: stage >= 3 && e("MCB_ANYFACE").is_some() && e("MCB_ANYNEAR").is_some(),
         anylast: stage >= 3 && e("MCB_ANYFACE").is_some() && e("MCB_ANYLAST").is_some(),
+        catch: s6 && e("MCB_CATCH").is_some(),
+        step_safe: s6 && e("MCB_STEPSAFE").is_some(),
+        climb_h: if !s6 { 0 } else { match e("MCB_CLIMBH") { None => 0, Some(v) if v == "1" => crate::bot::nav::C_CLIMB, Some(v) => v.trim().parse().expect("MCB_CLIMBH=<n>") } },
+        climb_h_scope: s6 && e("MCB_CLIMBH_SCOPE").is_some(),
+        climb_h_clean: s6 && e("MCB_CLIMBH_CLEAN").is_some(),
+        bound: s6 && e("MCB_BOUND").is_some(),
+        bound_frac: flt_or("MCB_BOUND_FRAC", 0.4), bound_low: flt_or("MCB_BOUND_LOW", 0.2),
+        bound_r: int_or("MCB_BOUND_R", 12) as i32, bound_gap: int_or("MCB_BOUND_GAP", 1500),
+        bound_idle: s6 && e("MCB_BOUND_IDLE").is_some(), bound_idle_d: int_or("MCB_BOUND_IDLE_D", 4) as i32,
+        dropwatch: s6 && e("MCB_DROPWATCH").is_some(), dw_gap: int_or("MCB_DW_GAP", 2500), dw_r: flt_or("MCB_DW_R", 96.0),
+        quarry: s6 && e("MCB_QUARRY").is_some(), quarry_min: int_or("MCB_QUARRY_MIN", 32) as i32, quarry_n: int_or("MCB_QUARRY_N", 192) as i32,
+        quarry_gap: int_or("MCB_QUARRY_GAP", 4000), quarry_margin: int_or("MCB_QUARRY_MARGIN", 20) as i32,
+        starve: s6 && e("MCB_STARVE").is_some(), starve_min: int_or("MCB_STARVE_MIN", 24), starve_stand: int_or("MCB_STARVE_STAND", 40) as usize, starve_gap: int_or("MCB_STARVE_GAP", 20000),
+        undo_pick: s6 && e("MCB_UNDOPICK").is_some(), undo_pick_r: int_or("MCB_UNDOPICK_R", 24) as f64,
+        fall_guard: s6 && e("MCB_FALLGUARD").is_some(), fall_max: int_or("MCB_FALL_MAX", 3) as i32,
+        futile: s6 && e("MCB_FUTILE").is_some(),
+        rope_roof: s6 && e("MCB_ROPEROOF").is_some(), rope_roof_min: int_or("MCB_ROPEROOF_MIN", 6) as usize,
     };
     // switches that are off by default and not ported: a run that asks for one is refused rather than predicted wrongly
     let not_ported: &[(&str, u8)] = &[("MCB_SNEAKCHECK", 1), ("MCB_CHEAT", 2), ("MCB_EG_HOPE", 2), ("MCB_EG_KEEP", 2), ("MCB_ANYLAST", 3), ("MCB_RECYCLE", 3),
-        ("MCB_COLREUSE", 4), ("MCB_ROPESEAL", 4), ("MCB_FASTUNDO", 4), ("MCB_RIDE", 4), ("MCB_SLIDE", 4), ("MCB_DROPCOST", 4), ("MCB_TBRIDGE", 4), ("MCB_REACHDOWN", 4), ("MCB_ONMOVE", 4)];
+        ("MCB_COLREUSE", 4), ("MCB_ROPESEAL", 4), ("MCB_FASTUNDO", 4), ("MCB_RIDE", 4), ("MCB_SLIDE", 4), ("MCB_DROPCOST", 4), ("MCB_TBRIDGE", 4), ("MCB_REACHDOWN", 4), ("MCB_ONMOVE", 4),
+        ("MCB_KINDFIX", 6)];
     for &(n, st) in not_ported {
         if stage >= st && env_at(n, stage).is_some() { eprintln!("{n} is not ported to the simulator (see port/map.tsv)"); std::process::exit(2); }
     }

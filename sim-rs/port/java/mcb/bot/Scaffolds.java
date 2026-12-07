@@ -72,6 +72,9 @@ abstract class Scaffolds extends Stances {
 
     static final boolean TAKE_BACK = Sw.env("MCB_NO_TAKEBACK") == null;
 
+    /** STEP_OFF in progress (no nested step-off: see undoRopeImpl). */
+    boolean steppingOff;
+
     void undoRope() {
         String old = enter("undo");
         towersOff = true;
@@ -82,12 +85,22 @@ abstract class Scaffolds extends Stances {
         else if (had > 0 && thrifty() && collectDrops()) thriftCollects++;
     }
 
+    /** UNDO_PICK (MCB_UNDOPICK; hugefix): taking its way down, before the bot leaves a level by a pillar of its rope it
+     *  walks (no new blocks) for its own drops lying on that level within UNDO_PICK_R - what fell there while it
+     *  worked and took bridges in. Once the pillar is gone they lie out of reach (most despawned pieces lie on the
+     *  build's upper floors). Then it walks back to the rope and goes on. */
+    static final boolean UNDO_PICK = Sw.env("MCB_UNDOPICK") != null;
+    static final int UNDO_PICK_R = Integer.parseInt(System.getenv().getOrDefault("MCB_UNDOPICK_R", "24"));
+    public long undoPicks, undoPickGot;
     void undoRopeImpl() {
         endLean();
+        int lastKind = -1;
         while (!rope.isEmpty()) {
             int[] e = rope.get(rope.size() - 1);
             int cell = e[7];
             if (!scaffold.contains(cell)) { rope.remove(rope.size() - 1); continue; }
+            if (UNDO_PICK && e[0] == Nav.PILLAR && lastKind != Nav.PILLAR) undoPick();
+            lastKind = e[0];
             int bx = g.xOf(cell), by = g.yOf(cell), bz = g.zOf(cell);
             // get to the far end of this piece (walking or dropping only)
             boolean there = cx() == e[4] && cy() == e[5] && cz() == e[6] && c.onGround();
@@ -163,17 +176,23 @@ abstract class Scaffolds extends Stances {
             // forbid. Left so, it is orphaned where it is (a bridge piece hung inside a glass shaft that is then closed
             // again: no later clean-up gets back to it). Instead the bot steps off to any stance it can walk to without
             // putting anything new up and takes the piece from beside it, as the clean-up does.
-            if (!ok && STEP_OFF && scaffold.contains(cell) && c.onGround() && cx() == bx && cy() == by + 1 && cz() == bz && !rope.isEmpty()) {
+            // (not from inside another step-off: removeScaffold -> tunnelTo -> undoRope came back here for the same piece
+            // without end, a StackOverflowError that also broke the next builds of the process; int2, 081651c2 client)
+            if (!ok && STEP_OFF && !steppingOff && scaffold.contains(cell) && c.onGround() && cx() == bx && cy() == by + 1 && cz() == bz && !rope.isEmpty()) {
                 boolean nsn = noScaffoldNav, kr = keepRope;
                 noScaffoldNav = true;
                 keepRope = true;
+                steppingOff = true;
                 stepOffTries++;
-                try { ok = removeScaffold(cell); } finally { noScaffoldNav = nsn; keepRope = kr; }
+                try { ok = removeScaffold(cell); } finally { noScaffoldNav = nsn; keepRope = kr; steppingOff = false; }
                 // ... and where no stance is left to take it from (a one-piece island), one block more of fall than the
                 // rules allow, at (nearly) full health in a peaceful world: about one point of damage, instead of a piece
                 // left for good. NO_STRAND still holds: not where the bot would have no way back.
                 if (!ok && scaffold.contains(cell) && c.onGround() && cx() == bx && cy() == by + 1 && cz() == bz && c.health() >= 18
-                        && !(NO_STRAND && strandsWithout(cell))) {
+                        && !(NO_STRAND && strandsWithout(cell))
+                        // STEPSAFE (MCB_STEPSAFE; deaths experiment): the real client pauses on any damage and on any fall it
+                        // predicts to hurt (mcbc Safety, > 3.9 blocks); the extra block is taken only where the catch covers it
+                        && !stepSafeRefuses()) {
                     fallSlack16 = STEP_OFF_FALL16;
                     try { ok = breakUnderfoot(bx, by + 1, bz, bx, by, bz); } finally { fallSlack16 = 0; }
                     if (ok) stepOffFalls++;
@@ -183,7 +202,9 @@ abstract class Scaffolds extends Stances {
             }
             if (!ok && scaffold.contains(cell)) { if (verbose) log("rope: could not take down " + rel(bx, by, bz) + " kind=" + e[0] + " pieces=" + rope.size() + " there=" + there + " end=" + rel(e[4], e[5], e[6]) + " navExpanded=" + nav.expanded + " exhausted=" + nav.exhausted + (CLIMB_LOG ? around(e[4], e[5], e[6]) : "")); break; }
             ropeUndone++;
-            rope.remove(rope.size() - 1);
+            // the entry itself, not the last one: a nested take-down above (removeScaffold -> tunnelTo -> undoRope) can have
+            // emptied or changed the rope already (rope.remove(size-1) on an empty rope: IndexOutOfBoundsException, int2 client)
+            rope.remove(e);
         }
         if (!rope.isEmpty()) { ropeOrphaned += rope.size(); rope.clear(); }   // could not be undone now: the final clean-up gets them
     }
@@ -315,6 +336,14 @@ abstract class Scaffolds extends Stances {
     /** STEP_OFF: see undoRopeImpl */
     static final boolean STEP_OFF = Sw.env("MCB_STEPOFF") != null;
     public long stepOffTries, stepOffs, stepOffFalls;
+    /** (deaths experiment) see the STEP_OFF one-block-more fall. */
+    public static final boolean STEP_SAFE = Sw.env("MCB_STEPSAFE") != null;
+    public long stepSafeRefused;
+    private boolean stepSafeRefuses() {
+        if (!STEP_SAFE || (CATCH && c.count(mcb.build.ItemInfo.SCAFFOLDING) > 0)) return false;
+        stepSafeRefused++;
+        return true;
+    }
     static final int STEP_OFF_FALL16 = Integer.parseInt(System.getenv().getOrDefault("MCB_STEPOFF_FALL16", "16"));
 
     /** NO_STRAND: with the temporary block in cell (the one the bot stands on) gone in thought: would the bot come down where it
@@ -334,6 +363,33 @@ abstract class Scaffolds extends Stances {
         return !open && wayOut(cx(), cy(), cz());
     }
 
+    /** FALL_GUARD (MCB_FALLGUARD): the bot does not break the temporary block it stands on (or that carries it) when it
+     *  would then fall more than FALL_MAX blocks: from the top of its own rope such a fall leaves the rope standing with
+     *  no way back up to take it down (and in the game it is fall damage). It breaks it from beside, or leaves it. */
+    static final boolean FALL_GUARD = Sw.env("MCB_FALLGUARD") != null;
+    static final int FALL_MAX = Integer.parseInt(System.getenv().getOrDefault("MCB_FALL_MAX", "3"));
+    public long fallKept;
+    int fallWithout(int cell) {
+        char was = g.cur[cell];
+        g.cur[cell] = 0;
+        try {
+            int ty = cy();
+            while (ty > g.y0 && g.stand16(cx(), ty, cz()) < 0 && g.passable(cx(), ty, cz())) ty--;
+            return cy() - ty;
+        } finally { g.cur[cell] = was; }
+    }
+
+    /** TOP_BAD (MCB_TOPBAD, int2 2026-12-06; acts only where falls hurt): see removeScaffoldImpl. Found with the client
+     *  shortage check: with BOUND the clean-up chose to stand on a lone loose block 15 up, its break was refused
+     *  (fall damage), and the same stance was chosen again on every try: the block was left behind. */
+    static final boolean TOP_BAD = Sw.env("MCB_TOPBAD") != null;
+    public long topBad;
+    /** TOP_BAD v3 (MCB_TOPBAD_PLAIN, on with TOP_BAD): the way to the other stance places nothing (see
+     *  removeScaffoldImpl). (Tried and dropped: TOP_BAD in the clean-up only. Rope take-downs while building then fell
+     *  more: client dev130 x3, runs hurt 91 -> 120, 31 hurts in undo against 3; no build won by it.) */
+    static final boolean TOP_BAD_PLAIN = Sw.env("MCB_TOPBAD_PLAIN") != null;
+    boolean topMarked;
+    final it.unimi.dsi.fastutil.ints.IntOpenHashSet topRefused = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
     boolean removeScaffoldImpl(int i) {
         checkScaffold();
         // while building: a temporary block (or column) that is the bot's only way out of where it stands stays for
@@ -362,6 +418,8 @@ abstract class Scaffolds extends Stances {
         int x = g.xOf(i), y = g.yOf(i), z = g.zOf(i);
         boolean careful = CAREFUL && cleaning && !forceMine && !acceptTraps && c.onGround() && plainWayOut(cx(), cy(), cz());
         if (careful) goingAway = new int[] {i};
+        boolean topWas = topMarked;   // (a nested take-down has its own)
+        topMarked = false;
         try {
         for (int attempt = 0; attempt < 3; attempt++) {
             if (!scaffold.contains(i)) return true;
@@ -372,9 +430,15 @@ abstract class Scaffolds extends Stances {
             // (the X_KEEP test above is skipped for a bot that has just dropped onto the block and for a helper block lent
             // for a click, mustRemove): from beside it, or not at all
             if (hereOk && NO_STRAND && c.onGround() && cx() == x && cy() == y + 1 && cz() == z && strandsWithout(i)) { hereOk = false; noStrandKept++; }
+            if (hereOk && FALL_GUARD && c.onGround() && fallWithout(i) > FALL_MAX) { hereOk = false; fallKept++; }
             if (!hereOk) { unsafeSpots++; badStand.add(g.idx(cx(), cy(), cz())); }
             if (hereOk && findBreak(x, y, z, e.x, e.y, e.z, click)) {
                 if (breakBlock(x, y, z, click.ax, click.ay, click.az, Math.max(80, breakTicks(g.get(x, y, z))))) { settle(); return true; }
+                // TOP_BAD: the break was refused because the bot stands on the block over a drop that hurts (client): this
+                // stand is no good for it, so the next stance is another (beside it), not the same one three times
+                // (only from the second refusal of the same block on: a first refusal mostly sorts itself out more cheaply,
+                // spire in tools/client-check.sh took 9,750 -> 15,666 ticks when every first refusal moved the stance)
+                if (TOP_BAD && c.onGround() && cx() == x && cy() == y + 1 && cz() == z && dangerousBreak(x, y, z) && !topRefused.add(i)) { badStand.add(g.idx(cx(), cy(), cz())); topBad++; topMarked = true; }
             }
             Stance st = planStance(x, y, z, null, true);
             if (st == null) {
@@ -388,10 +452,17 @@ abstract class Scaffolds extends Stances {
                 if (!forceMine || !tunnelTo(x, y, z)) return false;
                 continue;
             }
-            if (!goTo(st)) { if (TRACE && verbose && cleaning) log("could not go to " + rel(st.x, st.y, st.z) + " to break " + rel(x, y, z)); badStand.add(g.idx(st.x, st.y, st.z)); replans++; }
+            // TOP_BAD v3: the way to the other stance places nothing. A bridge step there put a new loose block under the
+            // bot over the same drop, refused in turn: d5b7fc0a (client) bridged 22 blocks out into the air that way and
+            // was stranded (424 cells never placed); without a plain way the block stays for later, as without TOP_BAD
+            boolean nsnWas = noScaffoldNav;
+            if (topMarked && TOP_BAD_PLAIN) noScaffoldNav = true;
+            boolean went;
+            try { went = goTo(st); } finally { noScaffoldNav = nsnWas; }
+            if (!went) { if (TRACE && verbose && cleaning) log("could not go to " + rel(st.x, st.y, st.z) + " to break " + rel(x, y, z)); badStand.add(g.idx(st.x, st.y, st.z)); replans++; }
         }
         return !scaffold.contains(i);
-        } finally { if (careful) goingAway = null; }
+        } finally { if (careful) goingAway = null; topMarked = topWas; }
     }
 
     /**
@@ -522,6 +593,7 @@ abstract class Scaffolds extends Stances {
         boolean progress = false;
         int ownFrom = scafLog.size(), lastBest = -1;
         cleaning = true;
+        nav.climbH = Nav.CLIMB_H_CLEAN ? climbHNow() : 0;
         try {
         while (scaffold.size() > hopeless.size() && guard++ < 100000) {
             // going round in circles (taking one block away at the price of leaving others) is not progress
@@ -638,6 +710,7 @@ abstract class Scaffolds extends Stances {
         if (OWN_DOWN && !ownDown && scafLog.size() > ownFrom) ownDownNow(ownFrom);
         } finally {
             cleaning = false;
+            nav.climbH = climbHNow();
         }
     }
 
@@ -784,6 +857,13 @@ abstract class Scaffolds extends Stances {
     /** OWN_DOWN: pieces the clean-up failed on after putting up scaffolding to get at them, and how often. */
     final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap futile = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
 
+    /** SWEEPGUARD (deaths experiment, MCB_SWEEPGUARD; client only like HANGGUARD): sweepScaffold skips a scaffolding
+     *  piece when the bot stands on a hanging piece (no column of its own down to a solid block, over more than 3 of
+     *  air) within 7 of it and not below it: the piece underfoot may hang from it (ac5481c6: the bot broke the column
+     *  piece its walkway piece hung from, 34 up, and fell with it). */
+    static final boolean SWEEP_GUARD = Sw.env("MCB_SWEEPGUARD") != null;
+    public long sweepGuards;
+    @Override String deathCounters() { return super.deathCounters() + (SWEEP_GUARD ? "sweepGuards:" + sweepGuards + "," : "") + (STEP_SAFE ? "stepSafeRefused:" + stepSafeRefused + "," : "") + "stepOffFalls:" + stepOffFalls + ","; }
     /** Breaks every scaffold block within reach of where the bot stands, except the one it stands on. */
     void sweepScaffold() {
         boolean again = true;
@@ -800,6 +880,8 @@ abstract class Scaffolds extends Stances {
                 boolean mine = false;
                 for (int[] r : rope) if (r[7] == si) { mine = true; break; }
                 if (mine) continue;
+                // SWEEPGUARD (deaths experiment): not a piece the bot's own hanging floor piece may hang from
+                if (SWEEP_GUARD && !depot && c.onGround() && StateInfo.scaffolding[g.get(tx, ty, tz)] && hangsNear(tx, ty, tz)) { sweepGuards++; continue; }
                 if (findBreak(tx, ty, tz, e.x, e.y, e.z, click) && breakBlock(tx, ty, tz, click.ax, click.ay, click.az, Math.max(80, breakTicks(g.get(tx, ty, tz))))) again = true;
             }
         }

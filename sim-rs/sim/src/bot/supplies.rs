@@ -48,6 +48,10 @@ impl Bot {
         self.fd_restock(false);
         if lg { eprintln!("TRIP {} t={} placed={} took={} from={} act={} must={} depot={} stranded={}->{} at={} | {} => {}", self.trips, t0, self.cells_placed, self.ticks - t0, at0, super::nav::act_now(), if mf != 0 { t().items[mf as usize].name.clone() } else { "-".into() }, if mf != 0 { self.in_depot(mf) } else { -1 }, st0, self.stranded, self.rel(self.cx(), self.cy(), self.cz()), inv0, self.inv_line()); }
         self.restocking = false;
+        // (354607e3 hugefix: STARVE, QUARRY, DROPWATCH after each trip; each is off before that revision)
+        self.starve_check();
+        self.quarry_check(0);
+        self.drop_watch();
     }
 
     /// (candidate "pots") How many of this plant the pots still to fill take (one stack at most).
@@ -329,5 +333,204 @@ impl Bot {
             self.c.close_screen();
             self.tick();
         }
+    }
+}
+
+// ------------------------------------------------------------------ 354607e3: hugefix supply upkeep (Supplies.java)
+// Each acts only with a finite supply (`finite_supply`, which latches: asked exactly where Java asks it) and from the
+// checkpoint tick on (Ckpt.cand = armed && the switch). On a depot site looseStates is empty: one loose kind, the
+// scaffold item (Supplies.isLoose, looseCarried).
+impl Bot {
+    /// Supplies.isLoose (depot: the one loose kind)
+    fn is_loose(&self, it: u16) -> bool { it == self.scaffold_item }
+
+    /// Supplies.undoPick (UNDO_PICK): before the bot leaves a level by a pillar of its rope, it walks (no new blocks) for
+    /// its own drops lying on that level within UNDO_PICK_R.
+    pub fn undo_pick(&mut self) {
+        if !self.finite_supply() || !self.c.on_ground() || self.cy() - self.g.oy < 3 { return; }
+        let sw = crate::sw::sw();
+        let carried = |b: &Bot| b.loose_carried() + b.count(b.tower_item);
+        let before = carried(self);
+        let _ag = super::nav::act("collecting drops");
+        let nsn = self.no_scaffold_nav;
+        self.no_scaffold_nav = true;
+        for _round in 0..12 {
+            let li = self.c.lying_items(sw.undo_pick_r);
+            let mut best: Option<usize> = None;
+            let mut bd = f64::MAX;
+            for (k, e) in li.iter().enumerate() {
+                let it = e[3] as u16;
+                if !self.is_loose(it) && it != self.tower_item { continue; }
+                let (x, y, z) = (e[0], e[1], e[2]);
+                if !self.g.inside(x, y, z) || (y - self.cy()).abs() > 2 || (self.cx() == x && self.cy() == y && self.cz() == z) { continue; }
+                let key = self.g.idx(x, y, z) as i32;
+                if self.ticks - self.mi.collect_failed.get(&key).copied().unwrap_or(i64::MIN / 2) < 1200 { continue; }
+                let (dx, dz) = (x as f64 + 0.5 - self.c.x(), z as f64 + 0.5 - self.c.z());
+                let d = dx * dx + dz * dz;
+                if d < bd { bd = d; best = Some(k); }
+            }
+            let Some(k) = best else { break };
+            let (x, y, z) = (li[k][0], li[k][1], li[k][2]);
+            let had = carried(self);
+            let ok = self.search(x, y, z, 6000) && self.travel();
+            for _ in 0..3 { self.tick(); }
+            if !ok || carried(self) <= had { let key = self.g.idx(x, y, z) as i32; self.mi.collect_failed.insert(key, self.ticks); }
+        }
+        self.no_scaffold_nav = nsn;
+        let got = carried(self) - before;
+        if got > 0 { self.check_scaffold(); }
+    }
+
+    /// Supplies.idlePiece (BOUND_IDLE): no cell still to be built within BOUND_IDLE_D across and 8 below to 2 above.
+    fn idle_piece(&self, x: i32, y: i32, z: i32) -> bool {
+        let d = crate::sw::sw().bound_idle_d;
+        let g = &self.g;
+        for yy in g.oy.max(y - 8)..=(g.oy + g.sy - 1).min(y + 2) {
+            for zz in g.oz.max(z - d)..=(g.oz + g.sz - 1).min(z + d) {
+                for xx in g.ox.max(x - d)..=(g.ox + g.sx - 1).min(x + d) {
+                    if self.needs(g.idx(xx, yy, zz)) { return false; }
+                }
+            }
+        }
+        true
+    }
+
+    /// Supplies.boundCheck (BOUND): with more than BOUND_FRAC of all its temporary blocks standing, the bot takes down
+    /// its own pieces within BOUND_R, nothing new put up, until BOUND_LOW of them stand or none near is left.
+    pub fn bound_check(&mut self) {
+        let sw = crate::sw::sw();
+        if self.mi.bounding || self.cleaning || self.mi.starving || self.mi.quarrying || self.restocking || !(sw.bound && crate::ckpt::armed(self.ticks)) || !self.finite_supply() || self.ticks - self.mi.last_bound < sw.bound_gap { return; }
+        self.mi.last_bound = self.ticks;
+        let mut carried = (self.loose_carried() + self.count(self.tower_item)) as i64;
+        carried += self.in_depot(self.scaffold_item) as i64;   // (looseStates is empty)
+        carried += self.in_depot(self.tower_item) as i64;
+        let total = self.scaffold.len() as i64 + carried;
+        if self.mi.bound_total < 0 || total > self.mi.bound_total { self.mi.bound_total = total; }
+        if self.scaffold.len() as f64 <= sw.bound_frac * self.mi.bound_total as f64 || !self.c.on_ground() { return; }
+        self.mi.bounding = true;
+        let _ag = super::nav::act("bound");
+        let nsn = self.no_scaffold_nav;
+        self.no_scaffold_nav = true;
+        if !self.rope.is_empty() { self.undo_rope(); }
+        let mut tried: crate::fasthash::FastSet<i32> = Default::default();
+        let mut k = 0;
+        while k < 400 && self.scaffold.len() as f64 > sw.bound_low * self.mi.bound_total as f64 {
+            let mut best: i32 = -1; let mut best_d = i64::MAX;
+            let (bx, bz) = (self.cx(), self.cz());
+            for i in self.scaffold.keys() {
+                if tried.contains(&i) { continue; }
+                let iu = i as usize;
+                let (x, y, z) = (self.g.x_of(iu), self.g.y_of(iu), self.g.z_of(iu));
+                let dh = (x - bx).abs().max((z - bz).abs());
+                if dh > sw.bound_r { continue; }
+                if sw.bound_idle && !self.idle_piece(x, y, z) { continue; }
+                // highest first within a column, then nearest
+                let d = dh as i64 * 1000 - y as i64;
+                if d < best_d { best_d = d; best = i; }
+            }
+            if best < 0 { break; }
+            tried.insert(best);
+            self.remove_scaffold(best as usize);
+            k += 1;
+        }
+        self.no_scaffold_nav = nsn;
+        self.mi.bounding = false;
+    }
+
+    /// Supplies.dropWatch (DROPWATCH): every DW_GAP ticks, its own temporary drops within DW_R are collected.
+    pub fn drop_watch(&mut self) {
+        let sw = crate::sw::sw();
+        if self.mi.dw_busy || self.cleaning || self.restocking || !(sw.dropwatch && crate::ckpt::armed(self.ticks)) || !self.finite_supply() || self.ticks - self.mi.last_dw < sw.dw_gap || !self.rope.is_empty() || !self.c.on_ground() { return; }
+        self.mi.last_dw = self.ticks;
+        let li = self.c.lying_items(sw.dw_r);
+        let mut n = 0;
+        for e in &li { if self.is_loose(e[3] as u16) || e[3] as u16 == self.tower_item { n += e[4]; } }
+        if n == 0 { return; }
+        self.mi.dw_busy = true;
+        self.mi.collect_r = sw.dw_r;
+        self.collect_drops(0, true);
+        self.mi.collect_r = 12.0;
+        self.mi.dw_busy = false;
+    }
+
+    /// Supplies.quarryItem: dirt, if it is a loose kind here (the capped env's QUARRY_DIRT site)
+    fn quarry_item(&self) -> u16 {
+        let tb = t();
+        let it = tb.item[tb.default_of("dirt") as usize];
+        if self.is_loose(it) { it } else { 0 }
+    }
+
+    /// Supplies.quarryCheck(need) (QUARRY): down to fewer than max(QUARRY_MIN, need) temporary blocks, the bot digs ground
+    /// blocks of the grid's margin. True if it dug (the bot has moved).
+    pub fn quarry_check(&mut self, need: i32) -> bool {
+        let sw = crate::sw::sw();
+        if self.mi.quarrying || self.cleaning || !(sw.quarry && crate::ckpt::armed(self.ticks)) || !self.finite_supply() || self.ticks - self.mi.last_quarry < sw.quarry_gap { return false; }
+        let qi = self.quarry_item();
+        if qi == 0 { return false; }
+        let mut have = (self.loose_carried() + self.count(self.tower_item)) as i64;
+        have += (self.in_depot(self.scaffold_item) + self.in_depot(self.tower_item)) as i64;   // (looseStates is empty)
+        if have >= sw.quarry_min.max(need) as i64 || self.free_slots() < 2 { return false; }
+        self.mi.last_quarry = self.ticks;
+        self.mi.quarrying = true;
+        let dug = { let _ag = super::nav::act("quarry"); self.quarry(qi) };
+        self.mi.quarrying = false;
+        // (going on with the dug kind: only with several loose kinds, looseStates - none on a depot site)
+        dug > 0
+    }
+
+    /// Supplies.quarry: digs the nearest diggable ground cells (grass, dirt; clear of the box and the containers),
+    /// standing on each and breaking it underfoot; returns how many it dug.
+    fn quarry(&mut self, _qi: u16) -> i32 {
+        let tb = t();
+        let sw = crate::sw::sw();
+        let y = self.g.oy - 1;
+        if !self.g.inside(self.g.ox, y, self.g.oz) { return 0; }
+        let (grass, dirt_b) = (tb.block[tb.default_of("grass_block") as usize], tb.block[tb.default_of("dirt") as usize]);
+        let (mut bx, mut bz) = (self.cx(), self.cz());
+        let mut dug = 0;
+        let mut round = 0;
+        while round < sw.quarry_n && self.free_slots() > 1 {
+            round += 1;
+            let mut best: i64 = -1; let mut best_d = i64::MAX;
+            let g = &self.g;
+            for z in g.z0 + 1..g.z0 + g.nz - 1 { for x in g.x0 + 1..g.x0 + g.nx - 1 {
+                if x >= g.ox - 2 && x < g.ox + g.sx + 2 && z >= g.oz - 2 && z < g.oz + g.sz + 2 { continue; }   // clear of the box
+                let i = g.idx(x, y, z);
+                if self.mi.quarry_bad.contains(&(i as i32)) { continue; }
+                let w = g.cur[i];
+                if w == 0 || (tb.block[w as usize] != grass && tb.block[w as usize] != dirt_b) { continue; }
+                if g.cur[g.idx(x, y + 1, z)] != 0 || g.cur[g.idx(x, y + 2, z)] != 0 { continue; }
+                let mut near_chest = false;
+                'n: for dz in -2..=2 { for dx in -2..=2 { for dy in 0..=2 { if self.is_supply_chest(x + dx, y + dy, z + dz) { near_chest = true; break 'n; } } } }
+                if near_chest { self.mi.quarry_bad.insert(i as i32); continue; }
+                let d = (x - bx).abs() as i64 + (z - bz).abs() as i64;
+                if d < best_d { best_d = d; best = i as i64; }
+            } }
+            if best < 0 { return dug; }
+            let bu = best as usize;
+            let (x, z) = (self.g.x_of(bu), self.g.z_of(bu));
+            let mut ok = false;
+            // (QUARRYWALK acts only where falls hurt: here route() only plans, and break_underfoot centres from where the bot is)
+            if self.route(x, y + 1, z, 6000) {
+                ok = self.break_underfoot(x, y + 1, z, x, y, z);
+                if ok { for _ in 0..10 { self.tick(); } self.collect_fresh(); }
+            }
+            if ok { dug += 1; bx = x; bz = z; } else { self.mi.quarry_bad.insert(best as i32); }
+        }
+        dug
+    }
+
+    /// Supplies.starveCheck (STARVE, off): a finite supply run out while many of its own pieces stand: the clean-up now.
+    pub fn starve_check(&mut self) {
+        let sw = crate::sw::sw();
+        if self.mi.starving || self.cleaning || !(sw.starve && crate::ckpt::armed(self.ticks)) || !self.finite_supply() { return; }
+        let have = (self.loose_carried() + self.count(self.tower_item) + self.in_depot(self.scaffold_item) + self.in_depot(self.tower_item)) as i64;
+        if have >= sw.starve_min || self.scaffold.len() < sw.starve_stand || self.ticks - self.mi.last_starve < sw.starve_gap { return; }
+        self.mi.starving = true;
+        self.mi.last_starve = self.ticks;
+        if !self.rope.is_empty() { self.undo_rope(); }
+        self.cleanup();
+        self.collect_drops(0, false);
+        self.mi.starving = false;
     }
 }

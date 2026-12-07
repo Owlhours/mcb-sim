@@ -43,16 +43,27 @@ public class Body {
     // ------------------------------------------------------------------ time & sync
     public void tick() {
         if (ticks - freed >= maxTicks) throw new OutOfTime();
+        if (CATCH && rules.fallDamage) catchBefore();
+        if (EDGEGUARD && rules.fallDamage) edgeGuard();
         c.tick();
         g.outsideEpoch++;   // (Grid.OUTSIDE_CACHE: the world outside the grid may have changed)
         ticks++;
         float hp = c.health();
         if (hp < lastHealth && lastHealth >= 0) { hurts++; Gap.hpLost += lastHealth - hp; if (hurtAt == null) hurtAt = String.format("%.1f,%.1f,%.1f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz); }
         if (hp < lastHealth && lastHealth >= 0) hpLost += lastHealth - hp;
+        float hpBefore = lastHealth;
+        if (hp < hpBefore && hpBefore >= 0 && Trace.sink != null) Trace.sink.event(ticks, "hurt", Trace.NO, 0, 0, String.format(java.util.Locale.ROOT, "%.1f -> %.1f", hpBefore, hp));
         lastHealth = hp;
         descentStats();
         trackFall();
-        if (c.dead()) { died = true; Gap.deaths++; throw new OutOfTime(); }
+        if (hp < hpBefore && hpBefore >= 0) noteHurt(hpBefore, hp);
+        if (catchOn) catchAfter(hpBefore, hp);
+        if (TICKLOG != null && ticks >= TICKLOG[0] && ticks <= TICKLOG[1]) {
+            int fx = (int) Math.floor(c.x()), fy = (int) Math.floor(c.y() - 0.01), fz = (int) Math.floor(c.z());
+            System.out.println(String.format(java.util.Locale.ROOT, "TICK t%d %.2f,%.2f,%.2f v=%.2f,%.2f,%.2f gr=%s sn=%s hp=%.0f %s in=%s under=%s note=%s", ticks, c.x() - g.ox, c.y() - g.oy, c.z() - g.oz,
+                c.velocity().x, c.velocity().y, c.velocity().z, c.onGround(), c.sneaking(), hp, fallTag() + "/" + moveTag(), StateInfo.name(g.get(fx, fy + 1, fz)).replaceAll("\\[.*", ""), StateInfo.name(g.get(fx, fy, fz)), lastNote));
+        }
+        if (c.dead()) { died = true; Gap.deaths++; if (Trace.sink != null) Trace.sink.event(ticks, "death", cx(), cy(), cz(), "health " + hp); throw new OutOfTime(); }
         sync();
     }
 
@@ -92,6 +103,7 @@ public class Body {
         else if (!Double.isNaN(airPeak)) {
             double f = airPeak - y;
             if (FALLLOG && f >= 3) System.out.println(String.format("FALL t%d %.2f from %.2f to %.2f at %d,%d hp=%.1f landOn=%s", ticks, f, airPeak - g.oy, y - g.oy, fx - g.ox, fz - g.oz, c.health(), StateInfo.name(g.get(fx, fy - 1, fz))));
+            if (f >= 2 && Trace.sink != null) Trace.sink.event(ticks, "fall", fx, fy, fz, String.format(java.util.Locale.ROOT, "%.2f blocks", f));
             if (f >= 2) { falls2++; fall2Dist += f; if (f > fallMax) fallMax = f; bouncePeak = airPeak; bounceAt = ticks; bounceTag = fallTag(); fallsBy.merge(bounceTag, 1L, Long::sum); } else if (f >= 1) fallsSmall++;
             airPeak = Double.NaN;
         }
@@ -104,15 +116,31 @@ public class Body {
     /** (gaps experiment) Falls as the game counts them (from the highest point since leaving the ground, reset on
      *  ladders, vines and scaffolding): falls of 2+ blocks, and the damage each would do with fall damage on. */
     private double fallTop = Double.NaN;
+    /** (catch) The feet's height the last time the bot stood on something (where the game starts counting a fall). */
+    private double lastGroundY = Double.NEGATIVE_INFINITY;
+    /** (deaths) where and when the current airborne stretch began, and what the bot was doing then. */
+    private long airT0 = -1;
+    private String airWhat = "";
+    private double airX0, airY0, airZ0;
+    /** The last landing: fall height (game rules: from the highest point, reset in climbables/fluids). */
+    public double lastFall;
     private void trackFall() {
         double y = c.y();
         if (!c.onGround()) {
             int s = g.get((int) Math.floor(c.x()), (int) Math.floor(y), (int) Math.floor(c.z()));
+            if (airT0 < 0) { airT0 = ticks; airWhat = fallTag() + "/" + moveTag(); airX0 = c.x() - g.ox; airY0 = c.y() - g.oy; airZ0 = c.z() - g.oz; }
+            if (StateInfo.climbable[s] || StateInfo.scaffolding[s] || StateInfo.fluid[s]) lastGroundY = Double.NEGATIVE_INFINITY;   // (the game resets the fall there)
             if (Double.isNaN(fallTop) || y > fallTop || StateInfo.climbable[s] || StateInfo.scaffolding[s] || StateInfo.fluid[s]) fallTop = y;
+            if (rules.fallDamage && !safetyPaused && c.velocity().y < 0 && !StateInfo.climbable[s] && !StateInfo.scaffolding[s] && safetyWouldPause(y)) { safetyPaused = true; safetyPauses++; notePause(); }
             return;
         }
-        if (Double.isNaN(fallTop)) return;
+        if (airT0 >= 0) { lastAirWhat = airWhat; lastAirX0 = airX0; lastAirY0 = airY0; lastAirZ0 = airZ0; lastAirTicks = ticks - airT0; }
+        airT0 = -1;
+        safetyPaused = false;
+        lastGroundY = y;
+        if (Double.isNaN(fallTop)) { lastFall = 0; return; }
         double f = fallTop - y;
+        lastFall = f;
         fallTop = Double.NaN;
         if (f < 2) return;
         Gap.falls2++;
@@ -120,6 +148,332 @@ public class Body {
         int dmg = (int) Math.floor(f + 1e-6 - 3);
         if (dmg > 0) { Gap.fallsHurt++; Gap.fallDamage += dmg; }
     }
+
+    /** (deaths experiment, measurement only) the real client's fall pause (mcbc Safety.check), modelled: in the air,
+     *  falling, not in a climbable, and the fall so far plus the drop still to come over 3.9 blocks (a fluid or a climbable
+     *  below adds no drop; a scaffolding top is a floor unless sneaking with SLIDE or CATCH); not with CATCH while the bot
+     *  carries scaffolding (Safety leaves that fall to the catch). Counted once per airborne spell. With the hurts
+     *  (Safety's stopOnDamage) this is what would pause a real-client job. */
+    public long safetyPauses;
+    private boolean safetyPaused;
+    static final boolean SLIDE_SW = Sw.env("MCB_SLIDE") != null;
+    private boolean safetyWouldPause(double y) {
+        if (CATCH && c.count(ItemInfo.SCAFFOLDING) > 0) return false;
+        double fd = Double.isNaN(fallTop) ? 0 : Math.max(0, fallTop - y);   // (fallTop: the spell's highest point, reset in climbables/fluids)
+        double[] land = catchLanding(c.x(), y, c.z(), (SLIDE_SW || CATCH) && c.sneaking());
+        double drop = land == null || !Double.isNaN(land[4]) ? 0 : Math.max(0, y - land[0]);   // (null: a fluid below)
+        pausePred = fd + drop;
+        return fd + drop > 3.9;
+    }
+
+    // ------------------------------------------------------------------ CATCH (deaths experiment, client only)
+    /**
+     * MCB_CATCH=1 (only where falls hurt, {@link Rules#fallDamage}): a last-resort catch for any fall that would hurt.
+     * While airborne and going down, the bot looks for the floor it will land on (straight down under the feet). If
+     * the fall distance (the game's: from the highest point, reset in climbables and water) at landing would be
+     * {@link #CATCH_MIN} or more, it holds sneak, takes scaffolding from the hotbar, aims straight down at the floor's
+     * top face and clicks as soon as that face is within reach (4.5 from the eye). The scaffolding piece appears
+     * on the floor under the bot. Vanilla 26.2 then cancels the fall either way:
+     * - falling at 1 block/tick or more (falls from about 8.6 blocks), {@code Entity.move} resets the fall distance
+     *   when the feet's path this tick crosses a block tagged fall_damage_resetting (climbables: scaffolding),
+     *   whether the bot passes into it or lands on its top;
+     * - slower, the bot (sneaking: no collision with a scaffolding top) passes into the piece, and inside a climbable
+     *   {@code LivingEntity.handleOnClimbable} resets the fall distance and caps the fall speed at 0.15 blocks/tick.
+     * The piece is booked as one of the bot's temporary blocks ({@link #catchPlaced}), so the clean-up takes it down.
+     * MCB_CATCH_MIN=&lt;blocks&gt; (default 4: the shortest fall that costs health).
+     */
+    public static boolean CATCH = Sw.env("MCB_CATCH") != null;
+    static final double CATCH_MIN = Double.parseDouble(Sw.env("MCB_CATCH_MIN") == null ? "4" : Sw.env("MCB_CATCH_MIN"));
+    static final boolean CATCH_LOG = System.getenv("MCB_CATCHLOG") != null;
+    /** Counters: falls the catch took on (fires), pieces placed, falls caught without damage (saved), caught but hurt,
+     *  missed (no piece placed in time), and why it could not act: no scaffolding in the hotbar, no floor to place on,
+     *  landing on an edge of a neighbouring column. */
+    public long catchFires, catchPlaced, catchSaved, catchHurt, catchMissed, catchNoItem, catchNoFloor, catchEdge, catchClicks;
+    /** By predicted fall height (blocks, bucketed 4-5, 6-8, 9-15, 16-30, 31+): fires and saves, "h:fires/saved". */
+    public final java.util.TreeMap<String, long[]> catchByH = new java.util.TreeMap<>();
+    private boolean catchOn;
+    private int catchX, catchY, catchZ, catchSlot = -1;
+    private float catchHp;
+    private double catchFd;
+    private long catchT;
+    static String catchBucket(double fd) { return fd < 6 ? "a4-5" : fd < 9 ? "b6-8" : fd < 16 ? "c9-15" : fd < 31 ? "d16-30" : "e31+"; }
+    /**
+     * Where the feet would come to rest going straight down from (px, py, pz), sneaking or not: the top of the first
+     * collision box under each corner of the player's footprint; the highest wins (a tie: the feet's own column).
+     * A scaffolding piece is a floor (its top) unless sneaking; sneaking, the player passes through it and the game
+     * resets the fall inside it, like a ladder or vine in the feet's own column ({@code reset}: the lowest such cell
+     * above the landing, or NaN). Returns {top, column x, z, cell y of the floor block, reset}, or null when the
+     * player will touch a fluid (no fall damage).
+     */
+    private double[] catchLanding(double px, double py, double pz, boolean sneak) {
+        double best = Double.NEGATIVE_INFINITY; double[] out = null;
+        int fy = (int) Math.floor(py), cx = (int) Math.floor(px), cz = (int) Math.floor(pz);
+        double reset = Double.NaN;
+        for (int k = 0; k < 4; k++) {
+            int x = (int) Math.floor(px + ((k & 1) == 0 ? -0.299 : 0.299)), z = (int) Math.floor(pz + ((k & 2) == 0 ? -0.299 : 0.299));
+            boolean centre = x == cx && z == cz;
+            for (int y = fy; y > fy - 400; y--) {
+                int s = c.blockAt(x, y, z);
+                if (StateInfo.fluid[s]) return null;
+                boolean climb = StateInfo.climbable[s] || StateInfo.rung[s] != 0 || StateInfo.cobweb[s];
+                if (StateInfo.scaffolding[s]) {
+                    if (!sneak) { double top = y + 1; if (top <= py + 1e-6) { if (top > best + 1e-9 || (centre && top >= best - 1e-9)) { best = top; out = new double[] { top, x, z, y, Double.NaN }; } break; } continue; }
+                    if (centre) reset = y;
+                    continue;
+                }
+                if (climb && centre) reset = y;
+                if (StateInfo.air[s] || StateInfo.noCollision[s] || StateInfo.colTop[s] <= 0) continue;
+                double top = y + StateInfo.colTop[s] / 16.0;
+                if (top > py + 1e-6) continue;   // (beside the feet, above them: not under)
+                if (top > best + 1e-9 || (centre && top >= best - 1e-9)) { best = top; out = new double[] { top, x, z, y, Double.NaN }; }
+                break;
+            }
+        }
+        if (out != null && !Double.isNaN(reset) && reset >= out[0] - 1e-9) out[4] = reset;
+        return out;
+    }
+    /** Where the feet will be when they come down to height {@code top}: vanilla air physics with no keys
+     *  (move by the velocity, then gravity 0.08 and drag 0.98 vertically, 0.91 horizontally). {x, z, ticks}. */
+    private double[] catchPredict(double top) {
+        Vec3 v = c.velocity();
+        double x = c.x(), y = c.y(), z = c.z(), vx = v.x, vy = v.y, vz = v.z;
+        for (int n = 1; n < 400; n++) {
+            x += vx; y += vy; z += vz;
+            if (y <= top) return new double[] { x, z, n };
+            vy = (vy - 0.08) * 0.98; vx *= 0.91; vz *= 0.91;
+        }
+        return new double[] { x, z, 400 };
+    }
+    /** The landing as it will be: {top, column x, z, cell y of the floor block, reset, predicted feet x, z}, iterated
+     *  on the predicted column; null: into a fluid. */
+    private double[] catchWhere(boolean sneak) {
+        double[] land = catchLanding(c.x(), c.y(), c.z(), sneak);
+        for (int it = 0; it < 2 && land != null; it++) {
+            double[] p = catchPredict(land[0]);
+            double[] l2 = catchLanding(p[0], c.y(), p[1], sneak);
+            if (l2 == null) return null;
+            land = new double[] { l2[0], l2[1], l2[2], l2[3], l2[4], p[0], p[1] };
+        }
+        return land;
+    }
+    /** The fall distance the game will count on landing there (from the start of the fall, or from a reset). */
+    private double catchFall(double[] land) {
+        double top = Math.max(Double.isNaN(fallTop) ? c.y() : Math.max(fallTop, c.y()), lastGroundY);
+        return (Double.isNaN(land[4]) ? top : Math.min(top, land[4])) - land[0];
+    }
+    private String catchWhy = "";
+    /** Falls that sneaking alone made safe (into scaffolding underneath). */
+    public long catchSneak;
+    private boolean catchPlacing;
+    private void catchBefore() {
+        if (catchOn) { catchStep(); return; }
+        double vy = c.velocity().y;
+        // a real descent: falling faster than 0.25 blocks/tick (a jump's top and a pillar jump's way down are slower),
+        // and not in a move whose own clicks put the support underfoot (pillar, tower, climb, ladder, sinking) unless
+        // the bot is plainly falling anyway
+        if (c.onGround() || vy >= -0.25 || c.screenOpen()) return;
+        int m = moveCode();
+        if ((m == Nav.PILLAR || m == Nav.TOWER || m == Nav.CLIMB || m == Nav.LADDER || m == Nav.DESCEND) && vy > -0.6) return;
+        double[] land = catchWhere(c.sneaking());
+        if (land == null) return;
+        double fd = catchFall(land);
+        if (fd < CATCH_MIN) return;
+        catchOn = true; catchFires++; catchFd = fd; catchHp = c.health(); catchT = ticks; catchSlot = -1; catchWhy = ""; catchPlacing = false; catchSwap = 0;
+        catchByH.computeIfAbsent(catchBucket(fd), k -> new long[2])[0]++;
+        for (int i = 0; i < 9 && catchSlot < 0; i++) { Stack st = c.inventorySlot(i); if (!st.isEmpty() && st.getItem() == ItemInfo.SCAFFOLDING) catchSlot = i; }
+        catchStep();
+    }
+    /** Ticks left before the feet come down to the landing (vanilla air physics, no keys). */
+    private int catchTicksLeft(double[] land) { return (int) catchPredict(land[0])[2]; }
+    /** Mid-fall swap of scaffolding from the main inventory into the hotbar: 1 = inventory opened, 2 = swapped. */
+    private int catchSwap;
+    private int catchSwapSlot, catchSwapFrom;
+    /** Mid-fall swaps of scaffolding into the hotbar; falls that ended without damage and without a piece (a false
+     *  alarm: the bot came down higher than foreseen, on what its own move put there). */
+    public long catchSwaps, catchFalse;
+    /** One tick of an engaged catch: sneak; if that is not enough, scaffolding in hand, aim straight down at the floor
+     *  of the column the feet will land in, click when that face is in reach. A drift to another column gets another
+     *  piece. */
+    private void catchStep() {
+        c.sneak(true);
+        double[] land = catchWhere(true);
+        if (land == null || catchFall(land) < CATCH_MIN) { if (!catchPlacing) catchWhy = "sneak"; return; }   // (sneaking is enough)
+        catchPlacing = true;
+        if (catchSlot < 0) {
+            // none in the hotbar: with 6 ticks or more to go, open the inventory, swap a stack into the least recently
+            // used hotbar slot, close (one step per tick; the screen lets go of every key meanwhile)
+            if (catchSwap == 1) { c.clickSlot(catchSwapFrom, catchSwapSlot, SlotClick.SWAP); catchSwap = 2; return; }
+            if (catchSwap == 2) { c.closeScreen(); inventoryOpenByMe = false; catchSwap = 3; catchSlot = catchSwapSlot; catchSwaps++; return; }
+            catchWhy = c.count(ItemInfo.SCAFFOLDING) > 0 ? "late" : "noitem";   // (late: in the main inventory, too few ticks to swap)
+            if (catchSwap != 0 || catchTicksLeft(land) < 6) return;
+            catchSwapFrom = -1;
+            for (int i = 9; i < 36 && catchSwapFrom < 0; i++) { Stack st = c.inventorySlot(i); if (!st.isEmpty() && st.getItem() == ItemInfo.SCAFFOLDING) catchSwapFrom = i; }
+            if (catchSwapFrom < 0) return;
+            long bestStamp = Long.MAX_VALUE; catchSwapSlot = 0;
+            for (int h = 0; h < 9; h++) { long st = c.inventorySlot(h).isEmpty() ? -1 : hotbarStamp[h]; if (st < bestStamp) { bestStamp = st; catchSwapSlot = h; } }
+            c.releaseKeys();
+            inventoryOpenByMe = true;
+            c.openInventory();
+            catchSwap = 1;
+            return;
+        }
+        int fx = (int) Math.floor(land[5]), fz = (int) Math.floor(land[6]);
+        if ((int) land[1] != fx || (int) land[2] != fz) { catchWhy = "edge"; return; }
+        int by = (int) land[3];
+        int under = c.blockAt(fx, by, fz), cell = c.blockAt(fx, by + 1, fz);
+        if (land[0] != by + 1 || !StateInfo.sturdyTop[under] || !(StateInfo.air[cell] || StateInfo.replaceable[cell])) { catchWhy = "nofloor"; return; }
+        catchWhy = "reach";
+        catchX = fx; catchY = by + 1; catchZ = fz;
+        if (c.isBreaking()) c.holdAttack(false);
+        c.holdUse(false);
+        c.selectSlot(catchSlot);
+        // aim at the point of the floor's top face nearest the eye
+        Vec3 e = c.eye();
+        double ax = Math.min(catchX + 0.999, Math.max(catchX + 0.001, e.x)), az = Math.min(catchZ + 0.999, Math.max(catchZ + 0.001, e.z));
+        double ay = catchY;
+        lookAt(ax, ay, az);
+        double d = Math.sqrt((e.x - ax) * (e.x - ax) + (e.y - ay) * (e.y - ay) + (e.z - az) * (e.z - az));
+        if (d <= Math.min(4.5, c.reach()) - 0.02) {
+            c.forceHit(new mcb.game.Hit(ax, ay, az, mcb.game.Hit.UP, catchX, catchY - 1, catchZ, false));
+            c.clickUse();
+            catchClicks++;
+        }
+    }
+    private void catchLogLine(String what) {
+        if (CATCH_LOG) System.out.println(String.format(java.util.Locale.ROOT, "CATCH t%d %s fd=%.1f cell=%d,%d,%d at %.1f,%.1f,%.1f v=%.2f hp=%.0f %s", ticks, what, catchFd, catchX - g.ox, catchY - g.oy, catchZ - g.oz, c.x() - g.ox, c.y() - g.oy, c.z() - g.oz, c.velocity().y, c.health(), fallTag() + "/" + moveTag()));
+    }
+    /** After a tick of an engaged catch: book the piece; on landing, the outcome. */
+    private void catchAfter(float hpBefore, float hp) {
+        if (catchSlot >= 0 && catchClicks > catchClicksBooked && StateInfo.scaffolding[c.blockAt(catchX, catchY, catchZ)] && !(catchBooked && catchX == catchBX && catchY == catchBY && catchZ == catchBZ)) {
+            catchClicksBooked = catchClicks;
+            catchBooked = true; catchBX = catchX; catchBY = catchY; catchBZ = catchZ; catchPlaced++; catchPlaced(catchX, catchY, catchZ); catchLogLine("placed");
+        }
+        int fs = c.blockAt((int) Math.floor(c.x()), (int) Math.floor(c.y()), (int) Math.floor(c.z()));
+        boolean held = StateInfo.scaffolding[fs] || StateInfo.climbable[fs] || StateInfo.fluid[fs];
+        if (!c.onGround() && ticks - catchT < 400 && !c.dead()) {
+            if (!held) return;
+            double[] l = catchWhere(true);
+            if (l != null && catchFall(l) >= CATCH_MIN) return;   // (held for now, but a hanging piece: the fall goes on below)
+        }
+        // landed (or held by the piece): the outcome
+        boolean hurt = c.health() < catchHp;
+        if (catchSwap == 1 || catchSwap == 2) { c.closeScreen(); inventoryOpenByMe = false; }
+        if (catchBooked) { if (hurt) catchHurt++; else { catchSaved++; catchByH.get(catchBucket(catchFd))[1]++; } }
+        else if (catchWhy.equals("sneak")) { if (hurt) catchHurt++; else { catchSneak++; catchByH.get(catchBucket(catchFd))[1]++; } }
+        else if (!hurt) catchFalse++;
+        else switch (catchWhy) {
+            case "noitem" -> catchNoItem++;
+            case "late" -> catchLate++;
+            case "edge" -> catchEdge++;
+            case "nofloor" -> catchNoFloor++;
+            case "reach" -> catchMissed++;
+            default -> { }
+        }
+        catchLogLine(catchBooked ? (hurt ? "HURT" : "saved") : "landed " + catchWhy + (hurt ? " hurt" : ""));
+        c.sneak(false);
+        catchOn = false; catchBooked = false; catchSlot = -1;
+    }
+    private boolean catchBooked;
+    private int catchBX, catchBY, catchBZ;
+    private long catchClicksBooked;
+    /** The catch put a scaffolding piece at (x, y, z): the bot's own temporary block from now on. */
+    protected void catchPlaced(int x, int y, int z) { }
+    public String catchCounters() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("catchFires:").append(catchFires).append(",catchPlaced:").append(catchPlaced).append(",catchSaved:").append(catchSaved).append(",catchSneak:").append(catchSneak)
+          .append(",catchHurt:").append(catchHurt).append(",catchMissed:").append(catchMissed).append(",catchNoItem:").append(catchNoItem).append(",catchLate:").append(catchLate).append(",catchKept:").append(catchKept)
+          .append(",catchNoFloor:").append(catchNoFloor).append(",catchEdge:").append(catchEdge).append(",catchClicks:").append(catchClicks)
+          .append(",catchSwaps:").append(catchSwaps).append(",catchFalse:").append(catchFalse).append(',');
+        for (var e : catchByH.entrySet()) sb.append("catch_").append(e.getKey()).append(':').append(e.getValue()[0]).append('/').append(e.getValue()[1]).append(',');
+        return sb.toString();
+    }
+
+    static final long[] TICKLOG = System.getenv("MCB_TICKLOG") == null ? null : java.util.Arrays.stream(System.getenv("MCB_TICKLOG").split(",")).mapToLong(Long::parseLong).toArray();
+    /** (deaths) What the bot last noted (c.note), for the tick log. */
+    public static String lastNote = "";
+    // ------------------------------------------------------------------ EDGEGUARD (deaths experiment, client only)
+    /**
+     * MCB_EDGEGUARD=1 (only where falls hurt): on the ground and moving, the bot's slide is projected with the floor's
+     * friction (vanilla: horizontal speed x friction x 0.91 per tick; ice 0.98, blue ice 0.989, slime 0.8, else 0.6).
+     * If the footprint would come over a drop deeper than the planner's capped fall on the way, sneak is held for this
+     * tick: vanilla's edge back-off (Player.maybeBackOffFromEdge) then keeps the player on the block. Slippery floors
+     * only (friction above 0.6). Not during a
+     * planned gap jump or slide. Found on 44bccc86: a step down onto ice at 0.22 blocks/tick slid past the turn and
+     * off a 47-block edge.
+     */
+    static final boolean EDGEGUARD = Sw.env("MCB_EDGEGUARD") != null;
+    public long edgeGuards;
+    private static float[] FRICTION;
+    static float friction(int s) {
+        if (FRICTION == null) {
+            float[] f = new float[StateInfo.name.length];
+            for (int i = 0; i < f.length; i++) {
+                String n = StateInfo.name[i] == null ? "" : StateInfo.name[i].replaceAll("\\[.*", "").replace("minecraft:", "");
+                f[i] = n.equals("ice") || n.equals("packed_ice") || n.equals("frosted_ice") ? 0.98f : n.equals("blue_ice") ? 0.989f : n.equals("slime_block") ? 0.8f : 0.6f;
+            }
+            FRICTION = f;
+        }
+        return s >= 0 && s < FRICTION.length ? FRICTION[s] : 0.6f;
+    }
+    /** The Nav move under way (Nav codes), -1 if none; overridden in Moves. */
+    protected int moveCode() { return -1; }
+    private void edgeGuard() {
+        if (!c.onGround() || c.screenOpen()) return;
+        int m = moveCode();
+        if (m == Nav.GAP || m == Nav.SLIDE) return;
+        Vec3 v = c.velocity();
+        double sp = Math.sqrt(v.x * v.x + v.z * v.z);
+        if (sp < 0.002) return;
+        double px = c.x(), py = c.y(), pz = c.z();
+        float fr = 0;   // (the slipperiest block under the footprint: the centre may already be over the edge)
+        for (int k = 0; k < 4; k++) {
+            int s = c.blockAt((int) Math.floor(px + ((k & 1) == 0 ? -0.3 : 0.3)), (int) Math.floor(py - 0.2), (int) Math.floor(pz + ((k & 2) == 0 ? -0.3 : 0.3)));
+            if (!StateInfo.air[s]) fr = Math.max(fr, friction(s));
+        }
+        // only on slippery floors (ice, packed/blue ice, slime): on ordinary ones a walk stops within ~0.2 block and the
+        // guard, tried everywhere, held sneak ~200k times per site and slowed the client runs (geo 1.04)
+        if (fr <= 0.6f) return;
+        float f = fr * 0.91f;
+        double maxDrop = (rules.maxFall16 >= Nav.NO_FALL_LIMIT ? 1000 : rules.maxFall16 / 16.0) + 0.01;
+        // (at least 0.05 of a block ahead: a creeping last bit of slide goes over the edge too)
+        double k = sp < 0.05 ? 0.05 / sp : 1;
+        double vx = v.x * k, vz = v.z * k, x = px, z = pz;
+        for (int t = 0; t < 30 && vx * vx + vz * vz > 1e-6; t++) {
+            x += vx; z += vz; vx *= f; vz *= f;
+            double[] land = catchLanding(x, py, z, false);
+            if (land == null) continue;
+            if (py - land[0] > maxDrop) { c.sneak(true); edgeGuards++; return; }
+        }
+    }
+
+    /** (deaths) The current Nav move under way, as a letter ("-" when none); overridden in Moves. */
+    protected String moveTag() { return "-"; }
+    /** (deaths) What hurt the bot (the damage source's id), set by the harness; null = unknown. */
+    public static java.util.function.Supplier<String> hurtWhy;
+    /** (deaths) Up to 8 modelled Safety fall pauses: "t<tick>:fall<so far + predicted drop>:<what when it left the ground>@<x,y,z start>". */
+    public final StringBuilder pauseLog = new StringBuilder();
+    private int pauseLogged;
+    private double pausePred;
+    private void notePause() {
+        if (pauseLogged++ >= 8) return;
+        boolean air = airT0 >= 0;
+        pauseLog.append(String.format(java.util.Locale.ROOT, "t%d:fall%.1f:%s@%.1f,%.1f,%.1f;", ticks, pausePred,
+            air ? airWhat : "?", air ? airX0 : c.x() - g.ox, air ? airY0 : c.y() - g.oy, air ? airZ0 : c.z() - g.oz));
+    }
+    /** (deaths) Up to 8 hurt events and the death: "t<tick>:<hp before>><hp after>:<source>:fall<h>:<what when it left the ground>@<x,y,z start>><x,y,z now>:air<ticks>". */
+    public final StringBuilder hurtLog = new StringBuilder();
+    private int hurtLogged;
+    private void noteHurt(float before, float after) {
+        if (hurtLogged++ >= 8 && !c.dead()) return;
+        boolean air = airT0 >= 0;
+        hurtLog.append(String.format(java.util.Locale.ROOT, "t%d:%.0f>%.0f:%s:fall%.1f:%s@%.1f,%.1f,%.1f>%.1f,%.1f,%.1f:air%d%s;",
+            ticks, before, after, hurtWhy == null ? "?" : hurtWhy.get(), lastFall, air ? fallTag() + "/" + moveTag() : lastAirWhat,
+            air ? airX0 : lastAirX0, air ? airY0 : lastAirY0, air ? airZ0 : lastAirZ0, c.x() - g.ox, c.y() - g.oy, c.z() - g.oz,
+            air ? ticks - airT0 : lastAirTicks, c.dead() ? ":DEAD" : ""));
+    }
+    private String lastAirWhat = "";
+    private double lastAirX0, lastAirY0, lastAirZ0;
+    private long lastAirTicks;
 
     /** Damage taken (number of times), where first, and whether it ended the run. */
     public long hurts;
@@ -431,7 +785,15 @@ public class Body {
     protected boolean holdSneak;
 
     // ------------------------------------------------------------------ items
-    public int count(int item) { return c.count(item); }
+    public int count(int item) {
+        int n = c.count(item);
+        return CATCH && item == ItemInfo.SCAFFOLDING && rules.fallDamage ? Math.max(0, n - CATCH_RESERVE) : n;
+    }
+    /** MCB_CATCH_RESERVE=n (default 2, with MCB_CATCH, where falls hurt): the last n scaffolding pieces the bot carries
+     *  are kept for the catch: the planner's counts leave them out and {@link #hold} does not take them up. In the
+     *  client env the 64 pieces are often all out in columns and walkways, and the catch had nothing to place. */
+    public long catchKept, catchLate;
+    static final int CATCH_RESERVE = Integer.parseInt(Sw.env("MCB_CATCH_RESERVE") == null ? "2" : Sw.env("MCB_CATCH_RESERVE"));
 
     public int freeSlots() {
         int n = 0;
@@ -450,6 +812,7 @@ public class Body {
      *                         sneak included, and the player would drop off
      */
     public boolean hold(int item, boolean mayOpenInventory) {
+        if (CATCH && item == ItemInfo.SCAFFOLDING && rules.fallDamage && count(item) <= 0) return false;   // (the catch's reserve)
         Stack cur = c.inventorySlot(c.selectedSlot());
         if (!cur.isEmpty() && cur.getItem() == item) {
             hotbarStamp[c.selectedSlot()] = ++hotbarUse;
@@ -690,6 +1053,7 @@ public class Body {
     public java.util.Map<String, Integer> BREAK_LOG = System.getenv("MCB_MTRACE") == null ? null : new java.util.TreeMap<>();
     public boolean breakBlock(int x, int y, int z, double ax, double ay, double az, int maxTicks) {
         c.note("break " + x + "," + y + "," + z);
+        if (TICKLOG != null) lastNote = "t" + ticks + " break " + (x - g.ox) + "," + (y - g.oy) + "," + (z - g.oz) + " " + StateInfo.name(g.get(x, y, z)).replaceAll("\\[.*", "");
         int before = g.get(x, y, z);
         if (BRK_STACK && g.in(x, y, z) && g.tgt[g.idx(x, y, z)] != 0 && before != 0 && mcb.build.StateInfo.block[g.tgt[g.idx(x, y, z)]] == mcb.build.StateInfo.block[before] && brkStacks++ < 40)
             System.out.println("BRKSTACK " + mcb.build.StateInfo.name(before) + " want " + mcb.build.StateInfo.name(g.tgt[g.idx(x, y, z)]) + " " + StackWalker.getInstance().walk(st -> st.skip(1).limit(8).map(f -> f.getMethodName()).toList()));

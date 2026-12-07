@@ -565,6 +565,7 @@ abstract class Placing extends Moves {
         int below = g.get(x, y - 1, z);
         if (!Ray.fullOutline(below) || StateInfo.interactive[below] || StateInfo.replaceable[below]) return false;
         if (!depot && MINE_BUDGET && !selfWayDown(x, y, z)) return false;
+        if (ROPE_ROOF && roofsRope(x, y, z, t, x, y + 1, z)) { ropeRoofs++; ropeRoofSelf++; sealRefused = true; return false; }
         // which way to face? (for blocks that take their direction from the player)
         float yaw = c.yaw();
         if (sp.table != null) {

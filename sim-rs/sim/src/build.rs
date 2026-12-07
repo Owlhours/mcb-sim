@@ -371,7 +371,9 @@ pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, or
     // ---- Site: scaffold material, requirements, chests
     let mut used = vec![false; tb.n];
     for &c in &target.ids { used[c as usize] = true; }
-    let cands = ["moss_block", "pale_moss_block", "dried_kelp_block", "hay_block", "dirt", "cobblestone"];
+    // (354607e3 QUARRY: a capped depot - finite supply - digs ground for loose blocks: dirt first, a wider ground margin)
+    let qm = if crate::sw::sw().quarry && cap_env().is_some() { crate::sw::sw().quarry_margin } else { 0 };
+    let cands = if qm > 0 { ["dirt", "moss_block", "pale_moss_block", "dried_kelp_block", "hay_block", "cobblestone"] } else { ["moss_block", "pale_moss_block", "dried_kelp_block", "hay_block", "dirt", "cobblestone"] };
     let mut chosen = cands[0];
     for c in cands {
         let b = &tb.blocks[tb.bid(c) as usize];
@@ -428,10 +430,11 @@ pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, or
     let depot_cols = 3.max(24.min((target.sx + 1) / 2));
     let depot_rows = (chest_stacks + depot_cols - 1) / depot_cols;
     let depot_depth = ROW_GAP + depot_rows * ROW_PITCH + 2;
-    let margin_x = 6.max(depot_cols * 2 - target.sx + 4);
+    let margin_x = 6.max(depot_cols * 2 - target.sx + 4).max(qm);
+    let margin_z = 6.max(qm);
     let top = 8.min(MAX_Y - (oy + target.sy));
     let ground = tb.default_of("grass_block");
-    let grid = Grid::new(ox, oy, oz, target.sx, target.sy, target.sz, &target.ids, margin_x, depot_depth, 6, top, ground);
+    let grid = Grid::new(ox, oy, oz, target.sx, target.sy, target.sz, &target.ids, margin_x, depot_depth, margin_z, top, ground);
     let pad = 4;
     let mut w = World::new(grid.x0 - pad, grid.y0, grid.z0 - pad, grid.nx + 2 * pad, grid.ny + pad, grid.nz + 2 * pad, GROUND_TOP, MAX_Y);
     let chest_base = with(tb.default_of("chest"), P_FACING, V_SOUTH);
@@ -468,9 +471,9 @@ pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, or
     // (MCB_DETRAND: DetRand.reset seeds DetRandHook's random from MCB_SEED)
     if cap.is_some() { w.drops_on = true; w.drop_rng = crate::items::LegacyRandom::new(0x9E3779B97F4A7C15u64 as i64 ^ seed as i64); }
     let mut sim = Sim::new(w, ox as f64 + 0.5 + seed.rem_euclid(1.max(target.sx.min(12))) as f64, oy as f64, (oz - 2) as f64 + 0.5);
-    // Env.pinSite(ox - marginX0, oz - depotDepth0, ox + sx + marginX0, oz + sz + 6, ox, oz - 2)
+    // Env.pinSite(ox - marginX0, oz - depotDepth0, ox + sx + marginX0, oz + sz + max(6, qm), ox, oz - 2)
     {
-        let (min_x, min_z, max_x, max_z, vx, vz) = (ox - margin_x, oz - depot_depth, ox + target.sx + margin_x, oz + target.sz + 6, ox >> 4, (oz - 2) >> 4);
+        let (min_x, min_z, max_x, max_z, vx, vz) = (ox - margin_x, oz - depot_depth, ox + target.sx + margin_x, oz + target.sz + margin_z, ox >> 4, (oz - 2) >> 4);
         let (cx0, cz0, cx1, cz1) = ((min_x >> 4) - 1, (min_z >> 4) - 1, (max_x >> 4) + 1, (max_z >> 4) + 1);
         let radius = (vx - cx0).max(cx1 - vx).max((vz - cz0).max(cz1 - vz)) + 1;
         let count = (cx1 - cx0 + 1) as i64 * (cz1 - cz0 + 1) as i64;

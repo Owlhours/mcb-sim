@@ -317,8 +317,42 @@ impl Bot {
         r
     }
 
+    /// Moves.sealsIn: sealsIn0, then (354607e3, MCB_ROPEROOF, off) roofsRope.
+    pub fn seals_in(&mut self, x: i32, y: i32, z: i32, tg: u16) -> bool {
+        let mut r = self.seals_in0(x, y, z, tg);
+        if !r && crate::sw::sw().rope_roof && { let (sx, sy, sz) = (self.cx(), self.cy(), self.cz()); self.roofs_rope(x, y, z, tg, sx, sy, sz) } { self.mi.rope_roofs += 1; r = true; }
+        r
+    }
+
+    /// Moves.roofsRope (ROPE_ROOF): with a finite supply, no block over the stance at the end of a piece of the bot's own
+    /// rope (its column, up to 3 above where it stood) when with that block in place no plain way leads from (sx,sy,sz)
+    /// back to that stance.
+    pub fn roofs_rope(&mut self, x: i32, y: i32, z: i32, tg: u16, sx: i32, sy: i32, sz: i32) -> bool {
+        if self.rope.len() < crate::sw::sw().rope_roof_min || t().walk_through[tg as usize] || !self.c.on_ground() || !self.finite_supply() || !self.g.inside(x, y, z) { return false; }
+        let mut hit: Option<[i32; 9]> = None;
+        for k in (0..self.rope.len()).rev() {
+            let e = self.rope[k];
+            if e[4] == x && e[6] == z && y >= e[5] && y <= e[5] + 3 { hit = Some(e); break; }
+        }
+        let Some(hit) = hit else { return false };
+        if sx == hit[4] && sy == hit[5] && sz == hit[6] && !(x == sx && y == sy && z == sz) { return false; }
+        let i = self.g.idx(x, y, z);
+        let was = self.g.cur[i];
+        self.g.put(i, tg);
+        let (usable_was, learn_was) = (self.witness_usable, self.witness_learn);
+        self.witness_usable = false; self.witness_learn = false;
+        let (on, mine_was) = (self.nav.towers_on, self.nav.mine);
+        self.nav.towers_on = false; self.nav.mine = false;
+        self.nav.start_h = (super::jround((self.c.y() - self.cy() as f64) * 16.0) as i32).clamp(0, 15);
+        let r = if x == hit[4] && y == hit[5] && z == hit[6] { true } else { !self.nav_search(sx, sy, sz, hit[4], hit[5], hit[6], 4000, false) };
+        self.nav.towers_on = on; self.nav.mine = mine_was;
+        self.witness_usable = usable_was; self.witness_learn = learn_was;
+        self.g.put(i, was);
+        r
+    }
+
     /// Would putting the block into (x,y,z) from where the bot stands close its own way out? (Java `sealsIn0`)
-    pub fn seals_in(&mut self, x: i32, y: i32, z: i32, tg: u16) -> bool { let _tg = super::nav::tag("seals_in");
+    pub fn seals_in0(&mut self, x: i32, y: i32, z: i32, tg: u16) -> bool { let _tg = super::nav::tag("seals_in");
         let rv = crate::rev::rev();
         if t().walk_through[tg as usize] || !self.c.on_ground() { return false; }
         let (bx, by, bz) = (self.cx(), self.cy(), self.cz());
@@ -368,6 +402,7 @@ impl Bot {
         if !self.c.on_ground() { self.settle(); }
         self.nav.start_h = self.start_h_now();
         self.nav.towers_on = self.have_tower && !self.towers_off && !self.no_scaffold_nav;
+        if crate::sw::sw().stage >= 6 { self.nav.climb_h = if self.cleaning && !crate::sw::sw().climb_h_clean { 0 } else { self.climb_h_now() }; }
         let thrifty = self.cleaning && self.force_mine;
         if thrifty { self.nav.mine = true; self.nav.tower_penalty = 120; self.nav.scaffold_penalty = 170; self.nav.effort = 4; }
         let mut ok = self.nav_search(self.cx(), self.cy(), self.cz(), x, y, z, max_expand, true);
@@ -626,6 +661,7 @@ impl Bot {
         if !self.c.on_ground() { self.settle(); }
         self.nav.start_h = self.start_h_now();
         self.nav.towers_on = self.have_tower && !self.towers_off && !self.no_scaffold_nav;
+        if crate::sw::sw().stage >= 6 { self.nav.climb_h = if self.cleaning && !crate::sw::sw().climb_h_clean { 0 } else { self.climb_h_now() }; }
         let shadow = if nav::plan_shadow() { let _tg = nav::tag("SHADOW"); let o = self.nav_search(self.cx(), self.cy(), self.cz(), x, y, z, max_expand, true); Some((o, self.nav.expanded, self.nav.exhausted)) } else { None };
         let ok = self.nav_search_kept(self.towers_off as usize, self.cx(), self.cy(), self.cz(), x, y, z, max_expand);
         if let Some((o, oe, ox)) = shadow {
@@ -711,7 +747,7 @@ impl Bot {
             let on_own_pillar = self.hang(1) && self.hang_free && self.g.inside(st.x, st.y - 2, st.z) && self.scaffold.contains(self.g.idx(st.x, st.y - 2, st.z) as i32) && !self.g.is_tower(st.x, st.y - 2, st.z);
             if self.count(self.scaffold_item) == 0 || self.g.get(st.x, st.y - 1, st.z) != 0 || !(self.g.is_tower(st.x, st.y - 2, st.z) || on_own_pillar) { return false; }
             if !self.pillar(st.x, st.y - 1, st.z) { return false; }
-            self.rope.push([nav::PILLAR as i32, st.x, st.y - 1, st.z, st.x, st.y, st.z, self.g.idx(st.x, st.y - 1, st.z) as i32]);
+            { let c = self.g.idx(st.x, st.y - 1, st.z) as i32; self.rope_push([nav::PILLAR as i32, st.x, st.y - 1, st.z, st.x, st.y, st.z, c]); }
         }
         if st.lean >= 0 {
             if self.want_held != 0 && !self.hold(self.want_held) { return false; }
@@ -753,10 +789,21 @@ impl Bot {
                 if !self.route(st.x, gy, st.z, 20000) { return false; }
             }
         }
+        // (354607e3 QUARRY) the climb needs more loose blocks than carried and the containers have none: dig some
+        if crate::sw::sw().stage >= 6 && self.nav.scaffold_moves > 0 && self.count(self.scaffold_item) < self.nav.scaffold_moves + 4 && !self.restock_worthwhile() && self.quarry_check(self.nav.scaffold_moves + 8) {
+            if !self.route(st.x, gy, st.z, 20000) { return false; }
+        }
         if ((self.nav.scaffold_moves > 0 && self.count(self.scaffold_item) < self.nav.scaffold_moves + 4) || self.nav.tower_moves > self.count(self.tower_item)) && !self.stranded && self.restock_worthwhile() {
             let layer = if self.layer_now == i32::MAX { self.g.oy + self.g.sy } else { self.layer_now };
             self.restock(layer);
             if !self.route(st.x, gy, st.z, 20000) { return false; }
+        }
+        // FUTILE (354607e3, MCB_FUTILE, off): with a finite supply and nothing to restock from, no climb that needs more
+        // temporary blocks than carried
+        if crate::sw::sw().futile && !self.stranded && !self.restocking && self.finite_supply()
+            && ((self.nav.scaffold_moves > 0 && self.loose_for_climb() < self.nav.scaffold_moves) || self.nav.tower_moves > self.count(self.tower_item)) && !self.restock_worthwhile() {
+            self.mi.futile_guards += 1;
+            return false;
         }
         if !self.restocking {
             let mut one_way = false;
@@ -770,6 +817,16 @@ impl Bot {
         }
         self.travel()
     }
+
+    /// Moves.climbHNow (354607e3, CLIMBH_SCOPE): the CLIMBH estimate only with a finite supply where falls do not hurt
+    /// (no fall damage here; `finite_supply` latches, so it is asked only where Java asks it)
+    pub fn climb_h_now(&mut self) -> i32 {
+        let sw = crate::sw::sw();
+        if sw.climb_h_scope && !self.finite_supply() { 0 } else { sw.climb_h }
+    }
+
+    /// Moves.looseForClimb (FUTILE; KINDFIX is refused, so the kind in use)
+    fn loose_for_climb(&self) -> i32 { self.count(self.scaffold_item) }
 
     pub fn restock_worthwhile(&self) -> bool {
         for st in &self.stock {
@@ -869,7 +926,7 @@ impl Bot {
             if m == nav::PILLAR {
                 let (x, y, z) = (path[i * 3], path[i * 3 + 1] - 1, path[i * 3 + 2]);
                 let p_ok = self.pillar(x, y, z);
-                if p_ok { self.rope.push([nav::PILLAR as i32, x, y, z, x, y + 1, z, self.g.idx(x, y, z) as i32]); }
+                if p_ok { let c = self.g.idx(x, y, z) as i32; self.rope_push([nav::PILLAR as i32, x, y, z, x, y + 1, z, c]); }
                 // CLIMB_SWEEP (m0, climb; finite supply only): on each level of the climb, what can be placed from there goes now
                 let sw = crate::sw::sw();
                 if p_ok && sw.climb_sweep && !self.restocking && (self.finite_supply() || sw.climb_sweep_depot) { self.climb_sweep_at(&path, i, n); }
@@ -877,7 +934,7 @@ impl Bot {
                 i += 1;
             } else if m == nav::BRIDGE {
                 let b_ok = self.bridge(path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3], path[i * 3 + 2]);
-                if b_ok { self.rope.push([nav::BRIDGE as i32, path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3], path[i * 3 + 1], path[i * 3 + 2], self.g.idx(path[i * 3], path[i * 3 + 1] - 1, path[i * 3 + 2]) as i32]); }
+                if b_ok { let c = self.g.idx(path[i * 3], path[i * 3 + 1] - 1, path[i * 3 + 2]) as i32; self.rope_push([nav::BRIDGE as i32, path[(i - 1) * 3], path[(i - 1) * 3 + 1], path[(i - 1) * 3 + 2], path[i * 3], path[i * 3 + 1], path[i * 3 + 2], c]); }
                 if !b_ok { return self.fail("bridge"); }
                 i += 1;
             } else if m == nav::CLEAR {

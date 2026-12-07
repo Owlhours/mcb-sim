@@ -339,9 +339,43 @@ abstract class Moves extends BuildState {
     boolean sealsIn(int x, int y, int z, int t) {
         sealDbg = "";
         boolean r = sealsIn0(x, y, z, t);
+        if (!r && ROPE_ROOF && roofsRope(x, y, z, t)) { ropeRoofs++; r = true; }
         if (WATCH != null && x - g.ox == WATCH[0] && y - g.oy == WATCH[1] && z - g.oz == WATCH[2])
             log("WATCH sealsIn -> " + r + " walkThrough=" + StateInfo.walkThrough[t] + " ground=" + c.onGround() + " exitValid=" + exitValid + " state=" + StateInfo.name(t) + " pos=" + String.format("%.2f,%.2f,%.2f", c.x() - g.ox, c.y() - g.oy, c.z() - g.oz) + " stand=" + g.stand16(cx(), cy(), cz()) + " traps=" + trapsAvoided + " shut=" + alreadyShut + " dbg=" + sealDbg + " lastPlain=" + exitTrace);
         return r;
+    }
+
+    /** ROPE_ROOF (hugefix; MCB_ROPEROOF): with a finite supply, no block goes in over the stance at the end of a piece of
+     *  the bot's own rope (the column the rope climbed, up to 3 above where it stood) when with that block in place no
+     *  plain way leads from where the bot stands back to that stance: the rope could then not be walked back to and taken
+     *  down, and stays standing for good (1a23ade3: a 101-high pillar, a third of the supply, roofed over by the cell it
+     *  was put up for, placed from a stand beside it). The cell is put off; once the rope is down it goes in another way. */
+    static final boolean ROPE_ROOF = Sw.env("MCB_ROPEROOF") != null;
+    static final int ROPE_ROOF_MIN = Integer.parseInt(System.getenv().getOrDefault("MCB_ROPEROOF_MIN", "6"));
+    public long ropeRoofs, ropeRoofSelf;
+    boolean roofsRope(int x, int y, int z, int t) { return roofsRope(x, y, z, t, cx(), cy(), cz()); }
+
+    /** ROPE_ROOF from a given stance (selfPlace: the bot ends up standing on the block it puts under its feet). */
+    boolean roofsRope(int x, int y, int z, int t, int sx, int sy, int sz) {
+        if (rope.size() < ROPE_ROOF_MIN || StateInfo.walkThrough[t] || !c.onGround() || !finiteSupply() || !g.in(x, y, z)) return false;
+        int[] hit = null;
+        for (int k = rope.size() - 1; k >= 0; k--) {
+            int[] e = rope.get(k);
+            if (e[4] == x && e[6] == z && y >= e[5] && y <= e[5] + 3) { hit = e; break; }
+        }
+        if (hit == null || (sx == hit[4] && sy == hit[5] && sz == hit[6] && !(x == sx && y == sy && z == sz))) return false;
+        int i = g.idx(x, y, z);
+        char was = g.cur[i];
+        g.cur[i] = (char) t;
+        boolean usableWas = witnessUsable, learnWas = witnessLearn;
+        witnessUsable = false; witnessLearn = false;
+        boolean on = nav.towersOn;
+        var mineWas = nav.mine;
+        nav.towersOn = false; nav.mine = null;
+        nav.startH = Math.max(0, Math.min(15, (int) Math.round((c.y() - cy()) * 16)));
+        if (x == hit[4] && y == hit[5] && z == hit[6]) { g.cur[i] = was; witnessUsable = usableWas; witnessLearn = learnWas; nav.towersOn = on; nav.mine = mineWas; return true; }
+        try { return !nav.search(sx, sy, sz, hit[4], hit[5], hit[6], 4000, null); }
+        finally { nav.towersOn = on; nav.mine = mineWas; witnessUsable = usableWas; witnessLearn = learnWas; g.cur[i] = was; }
     }
 
     boolean sealsIn0(int x, int y, int z, int t) {
@@ -397,10 +431,22 @@ abstract class Moves extends BuildState {
     int unreachableFrom = -1;
     long unreachableAt = -1;
 
+    static final boolean NAVDBG = System.getenv("MCB_NAVDBG") != null;
+    static final String NAVPROBE = System.getenv("MCB_NAVPROBE");
+    long probeTick = -1;
+
+    /** CLIMBH_SCOPE (MCB_CLIMBH_SCOPE, on; int2): the CLIMBH estimate (Nav.CLIMB_H) only with a finite supply and where
+     *  falls do not hurt - the capped depot, where it was measured to help (int2 REPORT.md: capped realbench5/shap20
+     *  x0.72-0.82 ticks, huge set less missing). On client sites it lost builds (runs that stopped early, one death) and
+     *  on the plentiful depot it was neutral, so there the search is as before. MCB_CLIMBH_SCOPE=off: everywhere. */
+    static final boolean CLIMB_H_SCOPE = Sw.env("MCB_CLIMBH_SCOPE") != null;
+    int climbHNow() { return CLIMB_H_SCOPE && (rules.fallDamage || !finiteSupply()) ? 0 : Nav.CLIMB_H; }
+
     boolean search(int x, int y, int z, int maxExpand) {
         if (!c.onGround()) settle();   // (in the air, or sliding down a ladder: wait until standing)
         nav.startH = c.onGround() ? Math.max(0, Math.min(15, (int) Math.round((c.y() - cy()) * 16))) : -1;
         nav.towersOn = haveTower && !towersOff && !noScaffoldNav;
+        nav.climbH = cleaning && !Nav.CLIMB_H_CLEAN ? 0 : climbHNow();
         // in the last rounds of the clean-up (what is left then is what kept coming back) a new tall column is the
         // last thing wanted - it has to be taken down again, and from the far side of a wall that starts the whole
         // thing over: rather break through and mend that later
@@ -441,6 +487,18 @@ abstract class Moves extends BuildState {
             if (ok) relaxedRoutes++;
         }
         boxedExpanded = nav.expanded;
+        if (NAVDBG && verbose) {
+            log("NAVDBG search " + rel(x, y, z) + " max=" + maxExpand + " ok=" + ok + " cost=" + (ok ? nav.goalCost : -1) + " expanded=" + nav.expanded + " exhausted=" + nav.exhausted + " towersOn=" + nav.towersOn + " tp=" + nav.towerPenalty);
+            if (NAVPROBE != null && probeTick != ticks) {
+                probeTick = ticks;
+                int[] pr = java.util.Arrays.stream(NAVPROBE.split(",")).mapToInt(Integer::parseInt).toArray();
+                for (int mx : new int[] { maxExpand, 50000 }) {
+                    boolean pk = nav.search(cx(), cy(), cz(), g.ox + pr[0], g.oy + pr[1], g.oz + pr[2], mx, this::scaffoldOk);
+                    log("NAVDBG probe " + NAVPROBE + " max=" + mx + " ok=" + pk + " cost=" + (pk ? nav.goalCost : -1) + " expanded=" + nav.expanded + " exhausted=" + nav.exhausted);
+                }
+                nav.search(cx(), cy(), cz(), x, y, z, maxExpand, this::scaffoldOk);   // (back to the real search's state)
+            }
+        }
         if (!ok && nav.expanded <= (X_UNSTICK ? 3 : 1) && !(cx() == x && cy() == y && cz() == z) && unstick()) {
             nav.dropKept();   // (the world has changed)
             nav.startH = c.onGround() ? Math.max(0, Math.min(15, (int) Math.round((c.y() - cy()) * 16))) : -1;
@@ -600,6 +658,7 @@ abstract class Moves extends BuildState {
                     if (g.in(px, py, pz) && g.stand16(px, py, pz) >= 0
                         && g.stand16(px + DXH[d], py - 1, pz + DZH[d]) < 0 && g.stand16(px + DXH[d], py, pz + DZH[d]) < 0 && g.stand16(px + DXH[d], py + 1, pz + DZH[d]) < 0) continue;
                 }
+                if (SAFEPUSH && rules.fallDamage && !pushSafe(cx(), cy(), cz(), d)) { pushRefused++; continue; }
                 c.look(yawTo(DXH[d], DZH[d]), 0);
                 for (int n = 0; n < 10; n++) { c.keys(true, false, false, false, round == 1 || n > 3, false, false); tick(); }
                 c.releaseKeys();
@@ -720,6 +779,7 @@ abstract class Moves extends BuildState {
         if (!c.onGround()) settle();
         nav.startH = c.onGround() ? Math.max(0, Math.min(15, (int) Math.round((c.y() - cy()) * 16))) : -1;
         nav.towersOn = haveTower && !towersOff && !noScaffoldNav;
+        nav.climbH = cleaning && !Nav.CLIMB_H_CLEAN ? 0 : climbHNow();
         // The key: the plan, the start cell and the rules. The world must be the same too, and there is no cheap
         // test of that here; it holds because a plan only changes the world in thought and puts every block back
         // before it asks for a route, a new plan is a new key (plans), and the one thing that really changes the
@@ -842,11 +902,23 @@ abstract class Moves extends BuildState {
             if (plainOnly) noScaffoldNav = true;
             try {
             if (!route(st.x, gy, st.z, 20000)) return false;
+            // (hugefix: QUARRY) the climb needs more loose blocks than carried and the containers have none: dig some
+            if (nav.scaffoldMoves > 0 && count(scaffoldItem) < nav.scaffoldMoves + 4 && !restockWorthwhile() && quarryCheck(nav.scaffoldMoves + 8)) {
+                if (!route(st.x, gy, st.z, 20000)) return false;
+            }
             // do not set out on a climb without the blocks for it
             if (((nav.scaffoldMoves > 0 && count(scaffoldItem) < nav.scaffoldMoves + 4) || nav.towerMoves > count(towerItem)) && !stranded && restockWorthwhile()) {
                 if (verbose) log("restock wanted: route needs " + nav.scaffoldMoves + " loose / " + nav.towerMoves + " scaffolding, have " + count(scaffoldItem) + " / " + count(towerItem));
                 restock(layerNow == Integer.MAX_VALUE ? g.oy + g.sy : layerNow);
                 if (!route(st.x, gy, st.z, 20000)) return false;
+            }
+            // FUTILE (hugefix; MCB_FUTILE): with a finite supply and nothing in the containers to restock from, the bot does
+            // not set out on a climb that needs more temporary blocks than it carries (it would pillar up as far as they go,
+            // fail, take the pillar down and go again, round and round): the stance is given up, the cell put off
+            if (FUTILE && !stranded && !restocking && finiteSupply() && ((nav.scaffoldMoves > 0 && looseForClimb() < nav.scaffoldMoves) || nav.towerMoves > count(towerItem)) && !restockWorthwhile()) {
+                futileGuards++;
+                if (verbose) log("FUTILE: route needs " + nav.scaffoldMoves + " loose / " + nav.towerMoves + " scaffolding, have " + looseForClimb() + " / " + count(towerItem) + ", nothing to restock: not going");
+                return false;
             }
             if (!restocking) {
                 boolean oneWay = false;
@@ -881,6 +953,13 @@ abstract class Moves extends BuildState {
     boolean omStopped, arriveLoose;
     int omGoal = -1;
 
+    static final boolean FUTILE = Sw.env("MCB_FUTILE") != null;
+    public long futileGuards;
+    /** FUTILE: the loose blocks a climb can use (the kind in use; with KINDFIX every loose kind carried: pillar switches kinds). */
+    int looseForClimb() { return KINDFIX ? looseCarried() : count(scaffoldItem); }
+    /** KINDFIX (hugefix; MCB_KINDFIX): a pillar or bridge whose loose kind ran out goes on with another kind carried. */
+    static final boolean KINDFIX = Sw.env("MCB_KINDFIX") != null;
+
     boolean restockWorthwhile() {
         for (Site.Stock st : stock) if (st.count > 0 && ((st.item == scaffoldItem && nav.scaffoldMoves > 0 && count(scaffoldItem) < nav.scaffoldMoves + 4) || (st.item == towerItem && nav.towerMoves > count(towerItem)))) return true;
         return false;
@@ -898,11 +977,15 @@ abstract class Moves extends BuildState {
         if (!g.passable(bx, y, bz) || !g.passable(bx, y + 1, bz) || StateInfo.anyTop[g.get(bx, y - 1, bz)] > 6 || StateInfo.anyTop[g.get(bx, y - 2, bz)] > 22) return false;
         if (g.isTower(x, y - 1, z)) return false;
         if (!centre(x, y, z) || onTower()) return false;
+        leanFromX = c.x(); leanFromZ = c.z(); leanFromY = y;
         double lastX = Double.NaN, lastZ = Double.NaN;
         for (int n = 0; n < 40; n++) {
             c.look(yawTo(DXH[dir], DZH[dir]), c.pitch());
             c.keys(true, false, false, false, false, true, false);
             tick();
+            // LEANFIX: sneaking holds back only from drops deeper than a step; one onto a slab or stair beside the edge
+            // (0.5 down) is taken, and the bot ends up on that block's corner, off the stand it planned (933080a4)
+            if (LEAN_FIX_ON() && c.y() < y - 1e-3) { leanFixes++; leaning = true; holdSneak = true; endLean(); return false; }
             if (Math.abs(c.x() - lastX) + Math.abs(c.z() - lastZ) < 1e-4 && n > 3) break;
             lastX = c.x(); lastZ = c.z();
         }
@@ -919,6 +1002,24 @@ abstract class Moves extends BuildState {
         holdSneak = false;
         // step back onto the middle of the block before letting go of sneak
         int x = cx(), y = cy(), z = cz();
+        if (LEAN_FIX_ON() && !Double.isNaN(leanFromX) && y != leanFromY) {
+            // LEANFIX: off the level it leaned from (stepped down beside the edge), back to where the lean began (a stand
+            // the bot stood on), not to a cell picked from the grid around where it is now: 933080a4 hung off a slab's
+            // corner and walked to the middle of an empty cell, 28 blocks up. On its own level the old step-back stays.
+            double tx = leanFromX, tz = leanFromZ;
+            leanFromX = Double.NaN;
+            leanBacks++;
+            for (int n = 0; n < 40; n++) {
+                double dx = tx - c.x(), dz = tz - c.z();
+                if (dx * dx + dz * dz < 0.01) break;
+                c.look(yawTo(dx, dz), c.pitch());
+                c.keys(true, false, false, false, false, true, false);
+                tick();
+            }
+            c.releaseKeys();
+            tick();
+            return;
+        }
         if (g.stand16(x, y, z) < 0) {
             // the body's centre hangs over the neighbouring cell: find the block we are actually on
             for (int d = 0; d < 4; d++) if (g.stand16(x + DXH[d], y, z + DZH[d]) >= 0 && Math.abs(c.x() - (x + DXH[d] + 0.5)) < 0.85 && Math.abs(c.z() - (z + DZH[d] + 0.5)) < 0.85) { x += DXH[d]; z += DZH[d]; break; }
@@ -941,10 +1042,41 @@ abstract class Moves extends BuildState {
     public long travels, travelTicks;
     private int curMove = -1;
     private long curMoveT;
+    @Override protected int moveCode() { return curMove; }
+    @Override protected String moveTag() { return curMove >= 0 && curMove < 18 ? String.valueOf("WJDPBdcMCSTGLHKXRG".charAt(curMove)) : "-"; }
     void noteMove(int m) {
         if (curMove >= 0 && curMove < 18) moveTicks[curMove] += ticks - curMoveT;
         curMove = m; curMoveT = ticks;
         if (m >= 0 && m < 18) moveCount[m]++;
+    }
+
+    /**
+     * SAFEPUSH (deaths experiment, MCB_SAFEPUSH; only where falls hurt): the unstuck push (10 ticks of forward, with
+     * jumps) carries the bot up to two cells that way. It goes only if each of the next two cells that way is either a
+     * wall (the push stops there) or has footing no deeper than the planner's capped drop below the bot's level.
+     * Without it, NO_STAND's look at the first cell let a push jump off a 27-block edge (0f7a3400).
+     */
+    static final boolean SAFEPUSH = Sw.env("MCB_SAFEPUSH") != null;
+    /** LEANFIX (deaths experiment, MCB_LEANFIX; only where falls hurt): see leanImpl and endLean. */
+    static final boolean LEAN_FIX_SW = Sw.env("MCB_LEANFIX") != null;
+    boolean LEAN_FIX_ON() { return LEAN_FIX_SW && rules.fallDamage; }
+    public long leanFixes, leanBacks;
+    private double leanFromX = Double.NaN, leanFromZ = Double.NaN;
+    private int leanFromY;
+    public long pushRefused;
+    @Override String deathCounters() { return super.deathCounters() + (SAFEPUSH ? "pushRefused:" + pushRefused + "," : "") + (EDGEGUARD ? "edgeGuards:" + edgeGuards + "," : "") + (HANG_BREAK ? "hangBreaks:" + hangBreaks + "," : "") + (LEAN_FIX_SW ? "leanFixes:" + leanFixes + ",leanBacks:" + leanBacks + "," : ""); }
+    boolean pushSafe(int x0, int y0, int z0, int d) {
+        int maxDrop = Math.max(1, nav.maxFall16 / 16);
+        for (int k = 1; k <= 2; k++) {
+            int x = x0 + DXH[d] * k, z = z0 + DZH[d] * k;
+            if (!g.in(x, y0, z)) return y0 - g.y0 <= maxDrop + 1;
+            boolean wall = !g.passable(x, y0, z) && g.stand16(x, y0 + 1, z) < 0 || !g.passable(x, y0 + 1, z) && g.stand16(x, y0 + 1, z) < 0;
+            if (wall) return true;
+            boolean foot = false;
+            for (int yy = y0 + 1; yy >= y0 - maxDrop && !foot; yy--) if (g.in(x, yy, z) && g.stand16(x, yy, z) >= 0) foot = true;
+            if (!foot) return false;
+        }
+        return true;
     }
 
     boolean travel() {
@@ -955,7 +1087,7 @@ abstract class Moves extends BuildState {
             noteMove(16);
             boolean ok;
             int[] rk = routeKind();
-            try { ok = travelImpl(); } finally { noteMove(-1); travelTicks += ticks - t0; travels++; if (rk != null) { routeK[rk[0]]++; routeKT[rk[0]] += ticks - t0; routeKP[rk[0]] += rk[1]; } }
+            try { ok = travelImpl(); if (Trace.sink != null) Trace.sink.pathEnd(ticks, ok); } finally { noteMove(-1); travelTicks += ticks - t0; travels++; if (rk != null) { routeK[rk[0]]++; routeKT[rk[0]] += ticks - t0; routeKP[rk[0]] += rk[1]; } }
             if (!ok && tStep >= 1 && tPath != null && tStep * 3 + 2 < tPath.length) {
                 // a step with a loose block (or through one, or breaking something) that did not work from here: not
                 // offered again, or the same route comes up for ever (walking steps see to that themselves)
@@ -1026,11 +1158,18 @@ abstract class Moves extends BuildState {
             sb.append("  <- ").append(String.valueOf((Object) StackWalker.getInstance().walk(st -> st.skip(2).limit(5).map(f -> f.getMethodName()).toList())));
             log(sb.toString());
         }
+        if (TICKLOG != null && ticks >= TICKLOG[0] && ticks <= TICKLOG[1]) {
+            StringBuilder sb = new StringBuilder("ROUTE t" + ticks + ":");
+            for (int k = 0; k < n; k++) sb.append(' ').append(k == 0 ? "" : "WJDPBdcMCSTGLHKXRG".charAt(move[k]) + ">").append(rel(path[k * 3], path[k * 3 + 1], path[k * 3 + 2]))
+                .append('{').append(StateInfo.name(g.get(path[k * 3], path[k * 3 + 1] - 1, path[k * 3 + 2])).replaceAll("\\[.*", "")).append(" h=").append(g.stand16(path[k * 3], path[k * 3 + 1], path[k * 3 + 2])).append('}');
+            System.out.println(sb);
+        }
         int i = 1;
         routesTravelled++; routeSteps += n - 1;
         for (int k = 1; k < n; k++) if (move[k] == Nav.GAP) { Gap.planned++; }
         if (GAP_PROBE && !nav.gapOn) gapProbe(path, move, n);
         tPath = path; tMove = move;
+        if (Trace.sink != null) Trace.sink.path(ticks, path, move, n);
         while (i < n) {
             byte m = move[i];
             tStep = i;
@@ -1669,6 +1808,7 @@ abstract class Moves extends BuildState {
     }
 
     boolean pillarImpl(int x, int y, int z) {
+        if (KINDFIX && count(scaffoldItem) == 0) switchLoose();
         if (count(scaffoldItem) == 0) return false;
         if (!hold(scaffoldItem) || !centre(x, y, z)) return false;
         settle();

@@ -15,7 +15,7 @@ pub struct Mi {
     pub sweeps: i64, pub sweep_repeats: i64,
     pub aim_grid: i64,
     /// Builder.ROPE_LITTER
-    pub undoing_rope: bool, pub litter_refused: i64,
+    pub undoing_rope: bool, pub rope_serial: i32, pub stepping_off: bool, pub step_safe_refused: i64, pub fall_kept: i64, pub collect_r: f64, pub bounding: bool, pub bound_total: i64, pub last_bound: i64, pub dw_busy: bool, pub last_dw: i64, pub quarrying: bool, pub last_quarry: i64, pub quarry_bad: FastSet<i32>, pub starving: bool, pub last_starve: i64, pub futile_guards: i64, pub rope_roofs: i64, pub rope_roof_self: i64, pub litter_refused: i64,
     /// BuildState.lastTempGone (PICKUP)
     pub last_temp_gone: i64,
     /// Body.gateLoose (GATE_PLACE)
@@ -48,7 +48,7 @@ pub struct Mi {
 impl Default for Mi {
     fn default() -> Self {
         Mi { aim_dirs: 0xF, world_edits: 0, sweep_ticks: -1, sweep_edits: -1, sweep_cell: -1, sweep_none: false, sweeps: 0, sweep_repeats: 0, aim_grid: 0,
-            undoing_rope: false, litter_refused: 0, last_temp_gone: i64::MIN / 2, gate_loose: FastSet::default(), gate_strict_placed: 0, gate_close: 0, gate_loose_fallback: 0,
+            undoing_rope: false, rope_serial: 0, stepping_off: false, step_safe_refused: 0, fall_kept: 0, collect_r: 12.0, bounding: false, bound_total: -1, last_bound: -1000000, dw_busy: false, last_dw: -1000000, quarrying: false, last_quarry: -1000000, quarry_bad: FastSet::default(), starving: false, last_starve: -1000000, futile_guards: 0, rope_roofs: 0, rope_roof_self: 0, litter_refused: 0, last_temp_gone: i64::MIN / 2, gate_loose: FastSet::default(), gate_strict_placed: 0, gate_close: 0, gate_loose_fallback: 0,
             pickup_latched: false, last_collect: i64::MIN / 2, scaffold_removed: 0, loose_out: 0, scaffold_peak: 0, keep_used: 0,
             no_face_as: FastMap::default(), sf2_skips: 0, eg_swept: 0, eg_best: i64::MAX, eg_in_rounds: false, anyface_uses: 0, anyface_breaks: 0, scaf_forced: false, climb_sweeping: false, sweep_avoid: FastSet::default(), step_off_tries: 0, step_offs: 0, step_off_falls: 0, collect_failed: FastMap::default(), reclaim_failed: FastSet::default(), last_reclaim: 0, n_stilts: 0, stilt_fails: 0, rope_stays: 0, safe_undos: 0, safe_undo_fails: 0 }
     }
@@ -167,7 +167,7 @@ impl Bot {
         if pick { let mut w = 0; while w < 16 && self.ticks - self.mi.last_temp_gone < 16 { self.tick(); w += 1; } }
         let rounds = if pick { sw.pick_rounds } else { 8 };
         for _round in 0..rounds {
-            let li = self.c.lying_items(if on_rope { 8.0 } else { 12.0 });
+            let li = self.c.lying_items(if on_rope { 8.0 } else { self.mi.collect_r });   // (354607e3 DROPWATCH widens collectR)
             let mut best: Option<usize> = None;
             let mut bd = f64::MAX;
             for (k, e) in li.iter().enumerate() {

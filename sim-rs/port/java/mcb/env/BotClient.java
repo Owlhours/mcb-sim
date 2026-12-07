@@ -115,12 +115,19 @@ public final class BotClient implements mcb.game.Client {
             pendingBatchAcks++;
         } else if (p instanceof ClientboundOpenScreenPacket o) {
             openContainerId = o.getContainerId();
+            if (tap != null) tap.screen(true, true);
         } else if (p instanceof ClientboundContainerClosePacket) {
             openContainerId = -1;
+            if (tap != null) tap.screen(false, true);
         }
     }
 
+    /** (MCB_REPLAY) The replay trace writer, or null (the default): see {@link TraceTap}. */
+    public TraceTap tap;
+    private boolean hitForced;
+
     private void addChange(BlockPos pos, BlockState state) {
+        if (tap != null) tap.change(pos.getX(), pos.getY(), pos.getZ(), Block.getId(state));
         if (nChanges * 4 + 4 > changes.length) changes = java.util.Arrays.copyOf(changes, changes.length * 2);
         int i = nChanges++ * 4;
         changes[i] = pos.getX(); changes[i + 1] = pos.getY(); changes[i + 2] = pos.getZ(); changes[i + 3] = Block.getId(state);
@@ -273,6 +280,7 @@ public final class BotClient implements mcb.game.Client {
 
     @Override public void tick() {
         tick0();
+        if (tap != null) tap.tickEnd();
         if (afterTick != null) afterTick.run();
     }
 
@@ -293,10 +301,12 @@ public final class BotClient implements mcb.game.Client {
         // MultiPlayerGameMode.tick -> ensureHasSentCarriedItem
         if (wantSlot >= 0 && wantSlot != player.getInventory().getSelectedSlot() && !screenOpen()) {
             net.handleSetCarriedItem(new ServerboundSetCarriedItemPacket(wantSlot));
+            if (tap != null) tap.slot(wantSlot);
         }
         wantSlot = -1;
         if (!screenOpen()) {
             hit = player.pick(player.blockInteractionRange(), 1.0f, false);
+            hitForced = forcedHit != null;
             if (forcedHit != null) { hit = forcedHit; forcedHit = null; }
             handleKeybinds();
             if (missTime > 0) missTime--;
@@ -325,6 +335,7 @@ public final class BotClient implements mcb.game.Client {
         if (wantOpenInventory) {
             wantOpenInventory = false;
             inventoryScreen = true;
+            if (tap != null) tap.screen(true, false);
             return;
         }
         wantCloseScreen = false;
@@ -341,15 +352,18 @@ public final class BotClient implements mcb.game.Client {
         if (wantCloseScreen) {
             wantCloseScreen = false;
             screenClicks.clear();
+            boolean wasContainer = openContainerId >= 0;
             if (openContainerId >= 0) net.handleContainerClose(new ServerboundContainerClosePacket(openContainerId));
             else net.handleContainerClose(new ServerboundContainerClosePacket(player.inventoryMenu.containerId));
             openContainerId = -1;
             inventoryScreen = false;
+            if (tap != null) tap.screen(false, wasContainer);
             return;
         }
         int[] c = screenClicks.poll();
         if (c != null) {
             AbstractContainerMenu menu = player.containerMenu;
+            if (tap != null) tap.slotClick(c[0], c[1], c[2]);
             net.handleContainerClick(new ServerboundContainerClickPacket(menu.containerId, menu.getStateId(), (short) c[0], (byte) c[1],
                 ContainerInput.values()[c[2]], Int2ObjectMaps.emptyMap(), HashedStack.EMPTY));
         }
@@ -361,8 +375,11 @@ public final class BotClient implements mcb.game.Client {
         rightClickDelay = 4;
         if (hit instanceof BlockHitResult b && b.getType() == HitResult.Type.BLOCK) {
             env.noteAction();
+            if (tap != null) tap.beforeClick(TraceTap.USE, b.getBlockPos(), b.getDirection(), b.getLocation().x, b.getLocation().y, b.getLocation().z, hitForced);
             net.handleUseItemOn(new ServerboundUseItemOnPacket(InteractionHand.MAIN_HAND, b, ++sequence));
+            if (tap != null) tap.afterClick();
             ClientProtocol.useSwing(net);
+            if (tap != null) tap.swing(false);
         }
     }
 
@@ -377,6 +394,7 @@ public final class BotClient implements mcb.game.Client {
             missTime = 10;
         }
         ClientProtocol.attackSwing(net);
+        if (tap != null) tap.swing(true);
         return instant;
     }
 
@@ -386,7 +404,7 @@ public final class BotClient implements mcb.game.Client {
         if (missTime > 0 || player.isUsingItem()) return;
         if (down && hit instanceof BlockHitResult b && b.getType() == HitResult.Type.BLOCK) {
             if (!env.level.getBlockState(b.getBlockPos()).isAir()) {
-                if (continueDestroyBlock(b.getBlockPos(), b.getDirection())) ClientProtocol.attackSwing(net);
+                if (continueDestroyBlock(b.getBlockPos(), b.getDirection())) { ClientProtocol.attackSwing(net); if (tap != null) tap.swing(true); }
             }
             return;
         }
@@ -402,7 +420,7 @@ public final class BotClient implements mcb.game.Client {
         env.noteAction();
         if (player.blockActionRestricted(env.level, pos, player.gameMode.getGameModeForPlayer())) return false;
         if (!isDestroying || !sameDestroyTarget(pos)) {
-            if (isDestroying) net.handlePlayerAction(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK, destroyPos, face));
+            if (isDestroying) { net.handlePlayerAction(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK, destroyPos, face)); if (tap != null) tap.breakAbort(destroyPos); }
             BlockState state = env.level.getBlockState(pos);
             boolean instant = !state.isAir() && state.getDestroyProgress(player, env.level, pos) >= 1.0f;
             if (!instant) {
@@ -413,7 +431,9 @@ public final class BotClient implements mcb.game.Client {
                 if (ClientProtocol.REPORTS_BREAK_FACE) destroyFace = face;
             }
             // the server destroys the block itself when it computes the same instant-break condition
+            if (tap != null) tap.beforeClick(TraceTap.BREAK_START, pos, face, 0, 0, 0, hitForced);
             net.handlePlayerAction(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, pos, face, ++sequence));
+            if (tap != null) tap.afterClick();
         }
         return true;
     }
@@ -421,6 +441,7 @@ public final class BotClient implements mcb.game.Client {
     private void stopDestroyBlock() {
         if (isDestroying) {
             net.handlePlayerAction(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK, destroyPos, Direction.DOWN));
+            if (tap != null) tap.breakAbort(destroyPos);
             isDestroying = false;
             destroyProgress = 0.0f;
         }
@@ -441,7 +462,9 @@ public final class BotClient implements mcb.game.Client {
             if (destroyProgress >= 1.0f) {
                 env.noteAction();
                 isDestroying = false;
+                if (tap != null) tap.beforeClick(TraceTap.BREAK_DONE, pos, face, 0, 0, 0, hitForced);
                 net.handlePlayerAction(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK, pos, face, ++sequence));
+                if (tap != null) tap.afterClick();
                 if (ClientProtocol.REPORTS_BREAK_FACE) destroyFace = null;
                 destroyProgress = 0.0f;
                 destroyDelay = 5;

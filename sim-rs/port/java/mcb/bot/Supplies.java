@@ -34,6 +34,8 @@ abstract class Supplies extends Scaffolds {
 
     /** (Registered containers) How far round the bot dropped temporary blocks are looked for. */
     static final double COLLECT_R = 12;
+    /** (hugefix: DROPWATCH widens it for its sweeps) */
+    double collectR = COLLECT_R;
     static final boolean NO_COLLECT = System.getenv("MCB_NO_COLLECT") != null;
     long lastCollect = Long.MIN_VALUE / 2;
     public long collectWalks, collected;
@@ -238,6 +240,38 @@ abstract class Supplies extends Scaffolds {
     boolean collectDrops(int want) { return collectDrops(want, false); }
 
     /** PICKUP: right after the bot took pieces down - what they dropped lies by it now; not held back by the 100-tick pause. */
+    void undoPick() {
+        if (!finiteSupply() || !c.onGround() || cy() - g.oy < 3) return;
+        int before = looseCarried() + count(towerItem);
+        String old = enter("collect");
+        boolean nsn = noScaffoldNav;
+        noScaffoldNav = true;
+        try {
+            for (int round = 0; round < 12; round++) {
+                int[] li = c.lyingItems(UNDO_PICK_R);
+                int best = -1; double bd = Double.MAX_VALUE;
+                for (int k = 0; k + 4 < li.length; k += 5) {
+                    int it = li[k + 3];
+                    if (!isLoose(it) && it != towerItem) continue;
+                    int x = li[k], y = li[k + 1], z = li[k + 2];
+                    if (!g.in(x, y, z) || Math.abs(y - cy()) > 2 || (cx() == x && cy() == y && cz() == z)) continue;
+                    if (ticks - collectFailed.getOrDefault(g.idx(x, y, z), Long.MIN_VALUE / 2) < 1200) continue;
+                    double dx = x + 0.5 - c.x(), dz = z + 0.5 - c.z(), d = dx * dx + dz * dz;
+                    if (d < bd) { bd = d; best = k; }
+                }
+                if (best < 0) break;
+                int x = li[best], y = li[best + 1], z = li[best + 2];
+                int had = looseCarried() + count(towerItem);
+                boolean ok = search(x, y, z, 6000) && travel();
+                for (int w = 0; w < 3; w++) tick();
+                if (!ok || looseCarried() + count(towerItem) <= had) collectFailed.put(g.idx(x, y, z), ticks);
+            }
+        } finally { noScaffoldNav = nsn; activity = old; }
+        int got = looseCarried() + count(towerItem) - before;
+        undoPicks++;
+        if (got > 0) { undoPickGot += got; collected += got; checkScaffold(); }
+    }
+
     boolean collectFresh() { return pickupMode() && collectDrops(ItemInfo.NONE, PICK_FRESH); }
     /** PICK_FRESH (with PICKUP; off with MCB_NO_PICKFRESH): see collectFresh. */
     static final boolean PICK_FRESH = System.getenv("MCB_NO_PICKFRESH") == null;
@@ -261,7 +295,7 @@ abstract class Supplies extends Scaffolds {
             // PICKUP: a piece that went a moment ago - what it dropped is still falling (only items on the ground are seen)
             if (pick) for (int w = 0; w < 16 && ticks - lastTempGone < 16; w++) tick();
             for (int round = 0; round < (pick ? PICK_ROUNDS : 8); round++) {
-                int[] li = c.lyingItems(onRope ? 8 : COLLECT_R);
+                int[] li = c.lyingItems(onRope ? 8 : collectR);
                 int best = -1;
                 double bd = Double.MAX_VALUE;
                 for (int k = 0; k + 4 < li.length; k += 5) {
@@ -424,13 +458,217 @@ abstract class Supplies extends Scaffolds {
     /** Goes to the chests and loads up for the cells still to do, lowest layers first. */
     static final boolean RESTOCK_GUARD = System.getenv("MCB_NO_RESTOCKGUARD") == null;
     public long restockGuards;
+    // ---- STARVE (huge experiment; MCB_STARVE=1, armed from a checkpoint's tick): with a finite supply that has run out
+    // (carried + in the chests < STARVE_MIN temporary blocks) while many of the bot's own pieces still stand (>=
+    // STARVE_STAND: ropes it could not walk back to, columns, pillars at the build's edge), the scaffolding clean-up of the
+    // end game is had now, mid-build, and what falls is picked up: the supply is back in the bot's hands instead of
+    // standing about while the main pass puts off every cell that needs a stand.
+    static final int STARVE_MIN = Integer.parseInt(System.getenv().getOrDefault("MCB_STARVE_MIN", "24"));
+    static final int STARVE_STAND = Integer.parseInt(System.getenv().getOrDefault("MCB_STARVE_STAND", "40"));
+    static final long STARVE_GAP = Long.parseLong(System.getenv().getOrDefault("MCB_STARVE_GAP", "20000"));
+    long lastStarve = -1000000, starveRuns, starveTicks, starveFreed;
+    boolean starving;
+    void starveCheck() {
+        if (starving || cleaning || !Ckpt.cand("MCB_STARVE", ticks) || !finiteSupply()) return;
+        long have = looseCarried() + count(towerItem) + inDepot(scaffoldItem) + inDepot(towerItem);
+        if (have >= STARVE_MIN || scaffold.size() < STARVE_STAND || ticks - lastStarve < STARVE_GAP) return;
+        starving = true;
+        lastStarve = ticks;
+        long t0 = ticks; int s0 = scaffold.size();
+        if (verbose) log("STARVE: " + have + " temporary blocks to hand, " + s0 + " standing: clean-up now");
+        boolean wasMain = mainDone;
+        try {
+            if (!rope.isEmpty()) undoRope();
+            cleanup();
+            collectDrops();
+        } finally { starving = false; }
+        starveRuns++; starveTicks += ticks - t0; starveFreed += s0 - scaffold.size();
+        if (verbose) log("STARVE: done in " + (ticks - t0) + " ticks, standing " + s0 + " -> " + scaffold.size() + ", carried loose/scaffolding " + looseCarried() + "/" + count(towerItem));
+    }
+
+    // ---- BOUND (huge experiment; MCB_BOUND=1, armed from a checkpoint's tick): with a finite supply the bot keeps its
+    // standing temporary pieces bounded. When more than BOUND_FRAC of all the temporary blocks it has (standing +
+    // carried + in the containers, taken at the first check) stand, it takes down its own pieces within BOUND_R
+    // blocks of where it is (not the rope in use), nearest first, with nothing new put up, until BOUND_LOW of them
+    // stand or none near is left; the drops are picked up as with any take-down. Checked every BOUND_GAP ticks.
+    static final double BOUND_FRAC = Double.parseDouble(System.getenv().getOrDefault("MCB_BOUND_FRAC", "0.4"));
+    static final double BOUND_LOW = Double.parseDouble(System.getenv().getOrDefault("MCB_BOUND_LOW", "0.2"));
+    static final int BOUND_R = Integer.parseInt(System.getenv().getOrDefault("MCB_BOUND_R", "12"));
+    static final long BOUND_GAP = Long.parseLong(System.getenv().getOrDefault("MCB_BOUND_GAP", "1500"));
+    long boundRuns, boundTicks, boundFreed, lastBound = -1000000, boundTotal = -1;
+    /** MCB_BOUND_IDLE (with BOUND): only pieces that serve no cell still to be built (none within BOUND_IDLE_D across and
+     *  8 below to 2 above) are taken down - the others are the ones the next cells need. */
+    static final boolean BOUND_IDLE = Sw.env("MCB_BOUND_IDLE") != null;
+    static final int BOUND_IDLE_D = Integer.parseInt(System.getenv().getOrDefault("MCB_BOUND_IDLE_D", "4"));
+    boolean idlePiece(int x, int y, int z) {
+        for (int yy = Math.max(g.oy, y - 8); yy <= Math.min(g.oy + g.sy - 1, y + 2); yy++)
+            for (int zz = Math.max(g.oz, z - BOUND_IDLE_D); zz <= Math.min(g.oz + g.sz - 1, z + BOUND_IDLE_D); zz++)
+                for (int xx = Math.max(g.ox, x - BOUND_IDLE_D); xx <= Math.min(g.ox + g.sx - 1, x + BOUND_IDLE_D); xx++)
+                    if (needs(g.idx(xx, yy, zz))) return false;
+        return true;
+    }
+    boolean bounding;
+
+    void boundCheck() {
+        if (bounding || cleaning || starving || quarrying || restocking || !Ckpt.cand("MCB_BOUND", ticks) || !finiteSupply() || ticks - lastBound < BOUND_GAP) return;
+        lastBound = ticks;
+        long carried = looseCarried() + count(towerItem);
+        for (int st : looseStates) carried += inDepot(StateInfo.item[st]);
+        if (looseStates.length == 0) carried += inDepot(scaffoldItem);
+        carried += inDepot(towerItem);
+        long total = scaffold.size() + carried;
+        if (boundTotal < 0 || total > boundTotal) boundTotal = total;   // (what the bot has had at most: lost pieces still count)
+        if (scaffold.size() <= BOUND_FRAC * boundTotal || !c.onGround()) return;
+        bounding = true;
+        long t0 = ticks; int s0 = scaffold.size();
+        String old = enter("bound");
+        boolean nsn = noScaffoldNav;
+        noScaffoldNav = true;
+        try {
+            if (!rope.isEmpty()) undoRope();
+            it.unimi.dsi.fastutil.ints.IntOpenHashSet tried = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+            for (int k = 0; k < 400 && scaffold.size() > BOUND_LOW * boundTotal; k++) {
+                int best = -1; long bestD = Long.MAX_VALUE;
+                int bx = cx(), by = cy(), bz = cz();
+                for (int i : scaffold) {
+                    if (tried.contains(i)) continue;
+                    int x = g.xOf(i), y = g.yOf(i), z = g.zOf(i);
+                    int dh = Math.max(Math.abs(x - bx), Math.abs(z - bz));
+                    if (dh > BOUND_R) continue;
+                    if (BOUND_IDLE && !idlePiece(x, y, z)) continue;
+                    // highest first within a column (pillars come down from the top), then nearest
+                    long d = dh * 1000L - y;
+                    if (d < bestD) { bestD = d; best = i; }
+                }
+                if (best < 0) break;
+                tried.add(best);
+                removeScaffold(best);
+            }
+        } finally { noScaffoldNav = nsn; activity = old; bounding = false; }
+        boundRuns++; boundTicks += ticks - t0; boundFreed += s0 - scaffold.size();
+        if (verbose) log("BOUND: " + s0 + " -> " + scaffold.size() + " standing (of " + boundTotal + ") in " + (ticks - t0) + " ticks");
+    }
+
+    // ---- DROPWATCH (huge experiment; MCB_DROPWATCH=1, armed from a checkpoint's tick): with a finite supply, every
+    // DW_GAP ticks (well inside the 6,000-tick despawn time) the bot looks for its own temporary drops within DW_R blocks
+    // and, if there are any, goes to collect them (the usual collect, with its climb for heaps up on the build). Most of
+    // what was lost lay on the build's upper floors, inside the footprint, where pieces were taken down from beside.
+    static final long DW_GAP = Long.parseLong(System.getenv().getOrDefault("MCB_DW_GAP", "2500"));
+    static final double DW_R = Double.parseDouble(System.getenv().getOrDefault("MCB_DW_R", "96"));
+    long dwRuns, dwGot, lastDw = -1000000;
+    boolean dwBusy;
+    void dropWatch() {
+        if (dwBusy || cleaning || restocking || !Ckpt.cand("MCB_DROPWATCH", ticks) || !finiteSupply() || ticks - lastDw < DW_GAP || !rope.isEmpty() || !c.onGround()) return;
+        lastDw = ticks;
+        int[] li = c.lyingItems(DW_R);
+        int n = 0;
+        for (int k = 0; k + 4 < li.length; k += 5) if (isLoose(li[k + 3]) || li[k + 3] == towerItem) n += li[k + 4];
+        if (n == 0) return;
+        dwBusy = true;
+        int before = looseCarried() + count(towerItem);
+        collectR = DW_R;
+        try { collectDrops(ItemInfo.NONE, true); } finally { collectR = COLLECT_R; dwBusy = false; }
+        dwRuns++; dwGot += Math.max(0, looseCarried() + count(towerItem) - before);
+    }
+
+    // ---- QUARRY (huge experiment; MCB_QUARRY=1, armed from a checkpoint's tick): the finite supply of temporary blocks is
+    // renewed from the ground, as a survival player digs dirt. When the bot is down to fewer than QUARRY_MIN temporary
+    // blocks (carried + in the containers), it digs ground blocks (grass, dirt) of the grid's margin - outside the build
+    // box and two blocks clear of it and of the containers - standing on each and breaking it underfoot (a 1-block drop;
+    // the item lands on the bot and is picked up), up to QUARRY_N blocks a trip. Needs a loose-block kind that the target
+    // does not use and that the ground drops (client sites: dirt is one of looseStates). Only those cells become
+    // breakable outside the box (Rules.ownBlocksOnly otherwise).
+    static final int QUARRY_MIN = Integer.parseInt(System.getenv().getOrDefault("MCB_QUARRY_MIN", "32"));
+    static final int QUARRY_N = Integer.parseInt(System.getenv().getOrDefault("MCB_QUARRY_N", "192"));
+    static final boolean QUARRY_WALK = Sw.env("MCB_QUARRYWALK") != null;
+    static final long QUARRY_GAP = Long.parseLong(System.getenv().getOrDefault("MCB_QUARRY_GAP", "4000"));
+    long quarryRuns, quarryDug, quarryTicks, quarryFails, lastQuarry = -1000000;
+    boolean quarrying;
+    final it.unimi.dsi.fastutil.ints.IntOpenHashSet quarryBad = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+
+    int quarryItem() {
+        int dirt = StateInfo.defaultState("dirt");
+        int it = StateInfo.item[dirt];
+        return isLoose(it) ? it : ItemInfo.NONE;
+    }
+
+    void quarryCheck() { quarryCheck(0); }
+
+    /** True if it dug (the bot has moved). need: loose blocks the next climb takes. */
+    boolean quarryCheck(int need) {
+        if (quarrying || cleaning || !Ckpt.cand("MCB_QUARRY", ticks) || !finiteSupply() || ticks - lastQuarry < QUARRY_GAP) return false;
+        int qi = quarryItem();
+        if (qi == ItemInfo.NONE) return false;
+        long have = looseCarried() + count(towerItem);
+        for (int st : looseStates) have += inDepot(StateInfo.item[st]);
+        have += inDepot(scaffoldItem) + inDepot(towerItem);
+        if (have >= Math.max(QUARRY_MIN, need) || freeSlots() < 2) return false;
+        lastQuarry = ticks;
+        quarrying = true;
+        long t0 = ticks, d0 = quarryDug;
+        String old = enter("quarry");
+        try { quarry(qi); } finally { activity = old; quarrying = false; quarryAllow = -1; }
+        quarryRuns++; quarryTicks += ticks - t0;
+        if (verbose) log("QUARRY: dug " + (quarryDug - d0) + " in " + (ticks - t0) + " ticks; carried loose " + looseCarried());
+        // go on with the dug kind when it is now the one carried most (several loose kinds: the planner counts only the one in use)
+        if (scaffoldItem != qi && count(qi) > count(scaffoldItem)) {
+            for (int st : looseStates) if (StateInfo.item[st] == qi) { scaffoldState = st; scaffoldItem = qi; looseSwitches++; unreachable.clear(); break; }
+        }
+        return quarryDug > d0;
+    }
+
+    void quarry(int qi) {
+        int y = g.oy - 1;
+        if (!g.in(g.ox, y, g.oz)) return;
+        int grass = StateInfo.block[StateInfo.defaultState("grass_block")], dirtB = StateInfo.block[StateInfo.defaultState("dirt")];
+        int bx = cx(), bz = cz();
+        for (int round = 0; round < QUARRY_N && freeSlots() > 1; round++) {
+            // the nearest diggable ground cell
+            int best = -1; long bestD = Long.MAX_VALUE;
+            for (int z = g.z0 + 1; z < g.z0 + g.nz - 1; z++) for (int x = g.x0 + 1; x < g.x0 + g.nx - 1; x++) {
+                if (x >= g.ox - 2 && x < g.ox + g.sx + 2 && z >= g.oz - 2 && z < g.oz + g.sz + 2) continue;   // clear of the box
+                int i = g.idx(x, y, z);
+                if (quarryBad.contains(i)) continue;
+                int w = g.cur[i];
+                if (w == 0 || (StateInfo.block[w] != grass && StateInfo.block[w] != dirtB)) continue;
+                if (g.cur[g.idx(x, y + 1, z)] != 0 || g.cur[g.idx(x, y + 2, z)] != 0) continue;
+                boolean nearChest = false;
+                for (int dz = -2; dz <= 2 && !nearChest; dz++) for (int dx = -2; dx <= 2 && !nearChest; dx++) for (int dy = 0; dy <= 2 && !nearChest; dy++) nearChest = isSupplyChest(x + dx, y + dy, z + dz);
+                if (nearChest) { quarryBad.add(i); continue; }
+                long d = (long) Math.abs(x - bx) + Math.abs(z - bz);
+                if (d < bestD) { bestD = d; best = i; }
+            }
+            if (best < 0) return;
+            int x = g.xOf(best), z = g.zOf(best);
+            boolean ok = false;
+            // QUARRYWALK (MCB_QUARRYWALK; int2, where falls hurt): route() only plans the way, so the bot walks it (travel)
+            // before breaking the cell; without, centre() went straight at the cell from wherever the bot stood and walked
+            // off its pillar (a 36-block fall to death, 4517063c client). Depot and capped runs (no fall damage) as before.
+            if (route(x, y + 1, z, 6000) && (!(QUARRY_WALK && rules.fallDamage) || travel())) {
+                quarryAllow = best;
+                try { ok = breakUnderfoot(x, y + 1, z, x, y, z); } finally { quarryAllow = -1; }
+                if (ok) { for (int t = 0; t < 10; t++) tick(); collectFresh(); }
+            }
+            if (ok) { quarryDug++; bx = x; bz = z; } else { quarryFails++; quarryBad.add(best); }
+        }
+    }
+
+    /** (hugefix) counters for the row's acts column. */
+    String hugeCounters() { return "futile:" + futileGuards + ",ropeRoofs:" + ropeRoofs + ",ropeRoofSelf:" + ropeRoofSelf + ",fallKept:" + fallKept + ",undoPicks:" + undoPicks + ",undoPickGot:" + undoPickGot + ",starveRuns:" + starveRuns + ",starveTicks:" + starveTicks + ",starveFreed:" + starveFreed + ",quarryRuns:" + quarryRuns + ",quarryDug:" + quarryDug + ",quarryFails:" + quarryFails + ",quarryTicks:" + quarryTicks + ",boundRuns:" + boundRuns + ",boundTicks:" + boundTicks + ",boundFreed:" + boundFreed + ",dwRuns:" + dwRuns + ",dwGot:" + dwGot + ","; }
+
     void restock(int fromLayer) {
         restocking = true;
+        if (Trace.sink != null) Trace.sink.event(ticks, "restock_start", Trace.NO, 0, 0, "carried temp " + count(scaffoldItem) + "/" + count(towerItem) + (mustFetch != mcb.build.ItemInfo.NONE ? ", for " + mcb.build.ItemInfo.name(mustFetch) : ""));
         try {
             restock0(fromLayer);
         } finally {
             restocking = false;
         }
+        if (Trace.sink != null) Trace.sink.event(ticks, "restock_end", Trace.NO, 0, 0, "carried temp " + count(scaffoldItem) + "/" + count(towerItem) + (stranded ? ", stranded" : ""));
+        if (Trace.sink != null && count(scaffoldItem) == 0) Trace.sink.event(ticks, "out_of_temp", Trace.NO, 0, 0, "no loose blocks after restock");
+        starveCheck();
+        quarryCheck();
+        dropWatch();
         if (verbose) log("after restock: " + inventorySummary());
         if (count(scaffoldItem) == 0) looseOut++;
         if (verbose && count(scaffoldItem) == 0) {
@@ -685,6 +923,9 @@ abstract class Supplies extends Scaffolds {
                 if (st.isEmpty()) continue;
                 Integer want = need.get(st.getItem());
                 if (want != null && count(st.getItem()) - st.getCount() < want) continue;
+                // (MCB_CATCH, where falls hurt: the catch's reserve stays carried; put back, the next fall had nothing to
+                // place - 7f854a1f, ca52dff3 "noitem")
+                if (CATCH && rules.fallDamage && st.getItem() == mcb.build.ItemInfo.SCAFFOLDING && c.count(st.getItem()) - st.getCount() < CATCH_RESERVE) { catchKept++; continue; }
                 int menuSlot = invSlot(inv);
                 if (menuSlot >= c.menuSize()) break;
                 int before = st.getCount();
