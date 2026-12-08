@@ -769,7 +769,8 @@ impl Bot {
     }
 
     /// True when the ticks left are about what taking down the standing scaffolding will need.
-    pub fn time_short(&self) -> bool { self.max_ticks - self.ticks < 45 * self.scaffold.len() as i64 + 40000 }
+    /// (1885a4b7, huge round 2) TS_PER (MCB_TS_PER, armed from a checkpoint's tick; 45 before)
+    pub fn time_short(&self) -> bool { self.max_ticks - self.ticks < (if crate::ckpt::armed(self.ticks) { crate::sw::sw().ts_per } else { 45 }) * self.scaffold.len() as i64 + 40000 }
 
     /// candidate `stalldefer` (MCSIM_CAND=stalldefer or MCB_STALLDEFER): once 35 % of the time allowed is gone
     /// (MCSIM_STALLPCT, in percent), a pass over the put-off cells after which no more target cells stand right than
@@ -998,6 +999,8 @@ impl Bot {
         let bz = self.g.oz.max((self.g.oz + self.g.sz - 1).min(self.cz()));
         let by = self.cy();
         let (btx, btz) = ((bx - self.g.ox) >> 3, (bz - self.g.oz) >> 3);
+        let armed = crate::ckpt::armed(self.ticks);
+        let (wdy, wup) = { let sw = crate::sw::sw(); if armed { (sw.pick_dy, sw.pick_up) } else { (0.4, 0.0) } };
         let mut best: i32 = -1;
         let mut best_cost = f64::MAX;
         let mut any_cost = f64::MAX;
@@ -1031,7 +1034,8 @@ impl Bot {
                         if y == NONE || !self.eligible(x, z) { continue; }
                         let i = self.g.idx(x, y, z);
                         if self.blocked.contains(i as i32) && self.blocked.get(i as i32) == self.surroundings(i) { continue; }
-                        let mut cost = (x - bx).abs().max((z - bz).abs()) as f64 + 0.4 * (y - by).abs() as f64;
+                        // (1885a4b7, huge round 2: MCB_PICK_DY / MCB_PICK_UP, armed from a checkpoint's tick; 0.4 / 0 before)
+                        let mut cost = (x - bx).abs().max((z - bz).abs()) as f64 + wdy * (y - by).abs() as f64 + if y > by { wup * (y - by) as f64 } else { 0.0 };
                         let mut attached = false;
                         for d in 0..6 { if attached { break; } attached = self.g.get(x + DX[d], y + DY[d], z + DZ[d]) != 0; }
                         if !attached { cost += (60 + 2 * 0.max(y - by)) as f64; }

@@ -76,8 +76,10 @@ impl Bot {
         if self.must_fetch != 0 { need.put(self.must_fetch, if self.fetch_few { self.plants_wanted(self.must_fetch) } else { tb.items[self.must_fetch as usize].stack as i32 }); slots_used += 1; }
         if self.must_fetch_extra != 0 { need.merge(self.must_fetch_extra, self.plants_wanted(self.must_fetch_extra)); slots_used += 1; }
         let pots = crate::cand::on("pots") && crate::ckpt::armed(self.ticks);
-        let want_loose = (64 * 4).min(64 + 64 * self.scaffold_trips);
-        let want_tower = (64 * 6).min(128 + 64 * self.tower_trips);
+        let mut want_loose = (64 * 4).min(64 + 64 * self.scaffold_trips);
+        let mut want_tower = (64 * 6).min(128 + 64 * self.tower_trips);
+        // (1885a4b7, huge round 2) RS_LOOSE / RS_TOWER (MCB_RS_LOOSE=n, MCB_RS_TOWER=n stacks; armed from a checkpoint's tick)
+        if crate::ckpt::armed(self.ticks) { let sw = crate::sw::sw(); if sw.rs_loose >= 0 { want_loose = want_loose.min(64 * sw.rs_loose); } if sw.rs_tower >= 0 { want_tower = want_tower.min(64 * sw.rs_tower); } }
         need.merge(self.scaffold_item, want_loose);
         if self.count(self.scaffold_item) < 16 { self.scaffold_trips += 1; }
         need.merge(self.tower_item, want_tower);

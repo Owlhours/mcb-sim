@@ -115,11 +115,22 @@ pub struct Sw {
     pub futile: bool,
     /// Moves.ROPE_ROOF (MCB_ROPEROOF, off) with ROPE_ROOF_MIN
     pub rope_roof: bool, pub rope_roof_min: usize,
+    // ---- 1885a4b7 (int3 + huge round 2 + logistics). The survival switches on by default (EAT, TOOLS, SILK, HUTNIGHT,
+    // RECOVER, RECOVER_WAIT) act only on what a survival run hands the planner (food, kit tools, the hut, a death): no
+    // field here. The huge round 2 knobs below are plain System.getenv values, armed from a checkpoint's tick
+    // (Ckpt.armed: always, without one); at their defaults they change nothing.
+    /// Builder.TS_PER (MCB_TS_PER, 45): timeShort's ticks per standing temporary piece
+    pub ts_per: i64,
+    /// Builder.PICK_DY (MCB_PICK_DY, 0.4), PICK_UP (MCB_PICK_UP, 0): pickNext's weights of the height difference
+    pub pick_dy: f64, pub pick_up: f64,
+    /// Supplies.RS_LOOSE (MCB_RS_LOOSE), RS_TOWER (MCB_RS_TOWER): at most n stacks of each temporary block per load (-1: no cap)
+    pub rs_loose: i32, pub rs_tower: i32,
 }
 
 fn var(name: &str) -> Option<String> { std::env::var(name).ok() }
 
-/// Sw.DEFAULTS of the commit at `stage`. (Stage 7, 0387bc02, has the DEFAULTS of stage 6: nothing new.)
+/// Sw.DEFAULTS of the commit at `stage`. (Stage 7, 0387bc02, has the DEFAULTS of stage 6: nothing new. Stage 8, 1885a4b7,
+/// adds the int3 survival switches, which act only in a survival run: nothing in mcsim reads them.)
 fn default_of(name: &str, stage: u8) -> Option<&'static str> {
     let d: &[(&str, &str, u8)] = &[
         ("MCB_NO_TAKEBACK", "1", 2), ("MCB_KEEP2", "1", 2), ("MCB_KEEP2_BACK", "1", 2), ("MCB_EG_SF2", "5", 2), ("MCB_EG_CAP", "1", 2), ("MCB_EG_SWEEP", "1", 2),
@@ -130,6 +141,7 @@ fn default_of(name: &str, stage: u8) -> Option<&'static str> {
         ("MCB_CATCH", "1", 6), ("MCB_SAFEPUSH", "1", 6), ("MCB_EDGEGUARD", "1", 6), ("MCB_NARROWGUARD", "1", 6), ("MCB_HANGBREAK", "1", 6), ("MCB_STEPSAFE", "1", 6),
         ("MCB_FOOTFIX", "1", 6), ("MCB_LEANFIX", "1", 6), ("MCB_BOUND", "1", 6), ("MCB_BOUND_IDLE", "1", 6), ("MCB_DROPWATCH", "1", 6), ("MCB_QUARRY", "1", 6),
         ("MCB_UNDOPICK", "1", 6), ("MCB_CLIMBH", "12", 6), ("MCB_CLIMBH_SCOPE", "1", 6), ("MCB_TOPBAD", "1", 6), ("MCB_TOPBAD_PLAIN", "1", 6), ("MCB_QUARRYWALK", "1", 6),
+        ("MCB_EAT", "1", 8), ("MCB_TOOLS", "1", 8), ("MCB_HUTNIGHT", "1", 8), ("MCB_RECOVER", "1", 8), ("MCB_RECOVER_WAIT", "1", 8), ("MCB_SILK", "1", 8),
     ];
     d.iter().find(|e| e.0 == name && stage >= e.2).map(|e| e.1)
 }
@@ -151,6 +163,7 @@ fn make(stage: u8) -> Sw {
     let qi = stage >= 1;
     let q3 = stage >= 2;
     let s6 = stage >= 6;
+    let s8 = stage >= 8;
     let eg_sf2v = if q3 { e("MCB_EG_SF2") } else { None };
     let s = Sw {
         stage,
@@ -224,14 +237,23 @@ fn make(stage: u8) -> Sw {
         fall_guard: s6 && e("MCB_FALLGUARD").is_some(), fall_max: int_or("MCB_FALL_MAX", 3) as i32,
         futile: s6 && e("MCB_FUTILE").is_some(),
         rope_roof: s6 && e("MCB_ROPEROOF").is_some(), rope_roof_min: int_or("MCB_ROPEROOF_MIN", 6) as usize,
+        ts_per: if s8 { int_or("MCB_TS_PER", 45) } else { 45 },
+        pick_dy: if s8 { flt_or("MCB_PICK_DY", 0.4) } else { 0.4 }, pick_up: if s8 { flt_or("MCB_PICK_UP", 0.0) } else { 0.0 },
+        rs_loose: if s8 { int_or("MCB_RS_LOOSE", -1) as i32 } else { -1 }, rs_tower: if s8 { int_or("MCB_RS_TOWER", -1) as i32 } else { -1 },
     };
     // switches that are off by default and not ported: a run that asks for one is refused rather than predicted wrongly
     let not_ported: &[(&str, u8)] = &[("MCB_SNEAKCHECK", 1), ("MCB_CHEAT", 2), ("MCB_EG_HOPE", 2), ("MCB_EG_KEEP", 2), ("MCB_ANYLAST", 3), ("MCB_RECYCLE", 3),
         ("MCB_COLREUSE", 4), ("MCB_ROPESEAL", 4), ("MCB_FASTUNDO", 4), ("MCB_RIDE", 4), ("MCB_SLIDE", 4), ("MCB_DROPCOST", 4), ("MCB_TBRIDGE", 4), ("MCB_REACHDOWN", 4), ("MCB_ONMOVE", 4),
-        ("MCB_KINDFIX", 6)];
+        ("MCB_KINDFIX", 6),
+        // 1885a4b7 (int3 survival, off): water, lava, powder snow, the night, strays outside the box, box clearing;
+        // MCB_SHULKER (logistics, off: SHULKER_N = 0 also for "0") and the adapter's MCB_BOXTOOL (tools into the depot's chests)
+        ("MCB_FLOODSEAL", 8), ("MCB_SWIM", 8), ("MCB_LAVAGUARD", 8), ("MCB_SNOWDIG", 8), ("MCB_CLEARSTOCK", 8),
+        ("MCB_CELLCLEAR", 8), ("MCB_STRAYBOX", 8), ("MCB_SLEEP", 8), ("MCB_TORCHES", 8), ("MCB_FLEE", 8), ("MCB_SHULKER", 8)];
     for &(n, st) in not_ported {
-        if stage >= st && env_at(n, stage).is_some() { eprintln!("{n} is not ported to the simulator (see port/map.tsv)"); std::process::exit(2); }
+        if stage >= st && env_at(n, stage).map_or(false, |v| !(n == "MCB_SHULKER" && v.trim() == "0")) { eprintln!("{n} is not ported to the simulator (see port/map.tsv)"); std::process::exit(2); }
     }
+    // (1885a4b7, Depot.addBoxSupply: a plain System.getenv) the owner's box tools go into the depot's chests
+    if stage >= 8 && var("MCB_BOXTOOL").map_or(false, |v| !v.is_empty()) { eprintln!("MCB_BOXTOOL is not ported to the simulator (see port/map.tsv)"); std::process::exit(2); }
     s
 }
 
