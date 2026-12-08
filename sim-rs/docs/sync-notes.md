@@ -12,12 +12,26 @@ shared; mcsim ~3 min per dev130 set, Java ~45-60 min per dev130 set).
 - Revisions: `mcsim run ... --rev <name>`; names after covertour: `qimprove` (7dc6b91), `q3c` (28fdee8), `sl` (a42b682),
   `m0` (7218257), `micro` (4f45fa8 = dfdcf6c), `354607e3` (354607e, stage 6: int2 - the deaths fixes, the hugefix supply
   upkeep, CLIMBH scoped to the capped depot, TOPBAD), `0387bc02` (0387bc0, stage 7: tests only - Scaffolds.ropeTaken /
-  ropeDropSince and Sw.resolve are extractions with the same behaviour, Sw.DEFAULTS as at stage 6; the default, alias
-  `latest`). Older: `covertour` (= MCB Builder
+  ropeDropSince and Sw.resolve are extractions with the same behaviour, Sw.DEFAULTS as at stage 6), `1885a4b7` (1885a4b,
+  stage 8: int3 survival switches, shulker-box logistics, huge round 2 knobs; the default, alias `latest`). Older: `covertour` (= MCB Builder
   7250ad0/eb9b62d) and the simulator-era names.
 - The snapshot (`port/java`) stays at 354607e: the members 0387bc02 added (Scaffolds.ropeTaken, inlined in `undo_rope`;
   Scaffolds.ropeDropSince, inlined in `hung_way_back`; Sw.resolve, the rule of `env_at`) get their `map.tsv` lines when
   the snapshot next moves (`port.py check` calls lines for members not in the snapshot stale).
+  1885a4b7's new members wait for the same move: Builder's survival care (eat, sleepTrip, hideInHut, torchHere,
+  putTemp, careHook, walkTo, idle), FLOOD_SEAL (beforeBreak, sealWater, unstrand), cellClearable, Body.surface /
+  inWaterCell / holdTool / isKitTool, Grid.lavaNear / swimCell, Nav.swimMoves / snowMoves / underBox / wadeDeep,
+  Moves.swim / snowDig / snowEscape, Supplies' box members (shulkerOn .. packBoxes, keepItem, tempItem, pickaxe),
+  BuildState.cheatGive, Trace2: all behind switches that are refused or need survival data (no Rust code).
+- What acts where (1885a4b7 on): the survival switches that are on by default (EAT, TOOLS, SILK, HUTNIGHT, RECOVER,
+  RECOVER_WAIT) need what only the survival runner hands the planner (foods, kit tools, the hut, a death): in the
+  depot, capped and client envs they do nothing, and mcsim has no code for them (`default_of` lists them). The off ones
+  (FLOODSEAL, SWIM, LAVAGUARD, SNOWDIG, CLEARSTOCK, CELLCLEAR, STRAYBOX, SLEEP, TORCHES, FLEE) and the logistics'
+  MCB_SHULKER (and Depot's MCB_BOXTOOL) are refused. Ported: the huge round 2 knobs MCB_TS_PER, MCB_PICK_DY,
+  MCB_PICK_UP, MCB_RS_LOOSE, MCB_RS_TOWER (`sw.rs`, armed with `ckpt::armed`, as Java's Ckpt.armed: always without a
+  checkpoint); at their defaults they change nothing. Not ported: the cheats (free-travel, free-restock, all-kinds,
+  MCB_GIVE_COST: Cheat is refused), MCB_PINALL and the simsurv DET work (adapter only). Placing's ground-hole stand
+  now reads `g.oy - 1` for `g.y0` (the survival grid can reach lower): the same cell in mcsim's grids.
 - Switches: `sim-rs/sim/src/sw.rs` - every Java switch with its `MCB_*` variable. `Sw.env` switches take their default
   from `Sw.DEFAULTS` of the revision (`default_of`: name, value, first stage). Plain `MCB_NO_X` / `MCB_X` switches read
   the variable directly, gated by the stage that brought them. Switches that are off by default and not ported are
