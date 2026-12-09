@@ -29,5 +29,7 @@ while :; do
 done
 if [ $rc != 0 ]; then tail -200 /work/w/tmp/err-$tag.log | gzip > $d/s$seed.$i.fail.gz; fi
 rm -f /work/w/tmp/err-$tag.log $sub
-rm -rf /work/w/tmp/universe-* 2>/dev/null
+# only universes whose JVM is gone: "rm -rf universe-*" deleted the world directories of every other running JVM on the box
+# whenever one job ended (a server that later re-read a saved chunk generated it again: non-repeating survival rows)
+for u in /work/w/tmp/universe-*; do [ -e "$u" ] || continue; p=${u##*-}; kill -0 "$p" 2>/dev/null || rm -rf "$u"; done
 exit $rc
