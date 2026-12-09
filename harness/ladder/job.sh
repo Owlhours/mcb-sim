@@ -31,5 +31,6 @@ if [ $rc != 0 ]; then tail -200 /work/w/tmp/err-$tag.log | gzip > $d/s$seed.$i.f
 rm -f /work/w/tmp/err-$tag.log $sub
 # only universes whose JVM is gone: "rm -rf universe-*" deleted the world directories of every other running JVM on the box
 # whenever one job ended (a server that later re-read a saved chunk generated it again: non-repeating survival rows)
-for u in /work/w/tmp/universe-*; do [ -e "$u" ] || continue; p=${u##*-}; kill -0 "$p" 2>/dev/null || rm -rf "$u"; done
+# names: universe-<pid>, universe-<pid>-<build>, universe-<pid>-s<shard>: keep it while ANY number in the name is a live pid
+for u in /work/w/tmp/universe-*; do [ -e "$u" ] || continue; live=; for p in $(echo "${u##*/}" | tr -c '0-9\n' ' '); do kill -0 "$p" 2>/dev/null && live=1; done; [ -n "$live" ] || rm -rf "$u"; done
 exit $rc
