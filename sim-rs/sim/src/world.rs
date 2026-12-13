@@ -421,6 +421,8 @@ impl World {
 
     /// FallingBlockEntity.fall: the block becomes a falling entity.
     pub fn spawn_falling(&mut self, pos: P, state: S) {
+        // (127c323d: entity ids are fixed per run, DetRand ITEM_IDS) a falling block takes an id: the items after it are numbered on from there
+        if crate::rev::rev().stage >= 9 { self.next_entity_id += 1; }
         self.falling.push(FallingBlock { state, pos: [pos.x as f64 + 0.5, pos.y as f64, pos.z as f64 + 0.5], vel: [0.0; 3], time: 0, on_ground: false, cancel_drop: false, removed: false });
         self.set_block(pos, 0, F_ALL);
     }

@@ -186,16 +186,25 @@ impl Bot {
             if best.is_some() { self.n_lean += 1; return best; }
         }
         // 3. a temporary column near the cell: scaffolding to climb if possible, else a pillar of loose blocks
+        // LOW_COL (Stances.planStance, pass 1): further out, lower, and right under the cell - table blocks only
+        let low_col = crate::cand::low_col() && !breaking && sp.map_or(false, |s| s.table.is_some());
+        for pass in 0..(if low_col { 2 } else { 1 }) {
         for o in ring().iter() {
-            if o[0] == 0 && o[1] == 0 { continue; }
-            if o[0] * o[0] + o[1] * o[1] > 8 { break; }
+            let under = o[0] == 0 && o[1] == 0;
+            if under && pass == 0 { continue; }
+            let r2 = o[0] * o[0] + o[1] * o[1];
+            if pass == 0 && r2 > 8 { break; }
             let (qx, qz) = (x + o[0], z + o[1]);
             if !self.g.inside(qx, y, qz) { continue; }
             let adjacent = o[0].abs() + o[1].abs() == 1;
-            let mut top = if adjacent { y } else { y - 1 };
-            while top >= y - 2 {
+            let mut top = if pass == 1 { if under { y - 3 } else if r2 > 8 { y } else if adjacent { y } else { y - 1 } } else if adjacent { y } else { y - 1 };
+            let low = if pass == 1 { y - 7 } else { y - 2 };
+            while top >= low {
                 let tp = top;
                 top -= 1;
+                if pass == 1 && r2 <= 8 && !under && tp >= y - 2 { continue; }
+                // (127c323d, reach ee574cb) Java's new `if (!g.in(qx, top, qz)) continue;` - both passes, from stage 9 only
+                if crate::rev::rev().stage >= 9 && !self.g.inside(qx, tp, qz) { continue; }
                 if !self.g.passable(qx, tp + 1, qz) || !self.g.passable(qx, tp + 2, qz) { continue; }
                 if self.bad_stand.contains(&self.g.idx_raw(qx, tp + 1, qz)) { continue; }
                 let mut found: Option<Stance> = None;
@@ -247,10 +256,12 @@ impl Bot {
                     break;
                 }
                 if found.is_some() { return found; }
+                if pass == 1 { continue; }
                 let k = self.n_floating % self.floating.len();
                 self.floating[k] = [qx, tp, qz];
                 self.n_floating += 1;
             }
+        }
         }
         // 4. a loose block hung in the air beside the cell, reached by bridging out from wherever a column can stand
         // From `fewfloat` on, in the careful clean-up: at most two of them, each with a search of 6,000 cells and no

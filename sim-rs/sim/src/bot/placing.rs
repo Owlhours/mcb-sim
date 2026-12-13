@@ -112,6 +112,8 @@ impl Bot {
 
     pub fn place_from_here(&mut self, x: i32, y: i32, z: i32, tg: u16, sp: &Spec) -> bool {
         let wt = self.watching(x, y, z);
+        // SEAL_GROUND (Placing.placeFromHere): in the air, the bot lands first - sealsIn answers 'no' for a bot off the ground
+        if crate::cand::seal_ground() && !self.c.on_ground() { self.settle(); }
         if self.seals_in(x, y, z, sp.first) { self.seal_refused = true; if wt { self.wlog("placeFromHere: would seal the bot in"); } return false; }
         if self.rescue_towers(x, y, z, sp.first) { if wt { self.wlog("placeFromHere: went to rescue a column"); } return false; }
         if !self.c.on_ground() || self.hspeed() > 0.003 { self.settle(); }
@@ -790,6 +792,9 @@ impl Bot {
                     self.sl_placed(i, 's');
                     self.cover_swept += 1;
                     self.blocked.remove(i as i32);
+                    // SWEEP_BACK (Placing.sweepHere): in place but not finished - the cell stays its column's next
+                    let sbk = crate::cand::sweep_back();
+                    if sbk != 0 && (sbk == 2 || sp.multi) && self.needs(i) { again = true; continue; }
                     let ny = self.scan_column(x, if pots && !self.matches(self.g.cur[i], tg) { y } else { y + 1 }, z);
                     self.set_next(x, z, ny);
                     again = true;

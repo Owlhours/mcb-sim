@@ -450,9 +450,16 @@ impl Bot {
                 if u1 - u0 < 0.05 || v1 - v0 < 0.05 { continue; }
                 // (ANYNEAR: first the point of the face nearest the eye - the most reach for the click)
                 let mut oi: i32 = if anynear { -1 } else { 0 };
-                while (oi as usize) < offs.len() || oi < 0 {
+                // AIMX (Body.findClick): table blocks also get the four edges of the face at the point nearest the eye
+                let n_offs = offs.len() as i32 + if table.is_some() && crate::cand::aim_x() { 4 } else { 0 };
+                while oi < n_offs {
                     let (ou, ov) = if oi < 0 {
                         (if face < 2 { ex - nx as f64 } else if face < 4 { ex - nx as f64 } else { ez - nz as f64 }, if face < 2 { ez - nz as f64 } else { ey - ny as f64 })
+                    } else if oi >= offs.len() as i32 {
+                        let k = oi - offs.len() as i32;
+                        let (mut eu, mut evv) = (if face < 2 { ex - nx as f64 } else if face < 4 { ex - nx as f64 } else { ez - nz as f64 }, if face < 2 { ez - nz as f64 } else { ey - ny as f64 });
+                        if k == 0 { evv = 2.0; } else if k == 1 { evv = -1.0; } else if k == 2 { eu = 2.0; } else { eu = -1.0; }
+                        (eu, evv)
                     } else { (0.5 + offs[oi as usize][0], 0.5 + offs[oi as usize][1]) };
                     oi += 1;
                     let u = (u0 + 0.02).max((u1 - 0.02).min(ou));
@@ -466,11 +473,23 @@ impl Bot {
                     let dist = (dx * dx + dy * dy + dz * dz).sqrt();
                     if dist > self.reach - 0.05 { continue; }
                     let hd = (dx * dx + dz * dz).sqrt();
-                    let yaw = if hd < 1e-6 { 0f32 } else { yaw_to(dx, dz) };
-                    let pitch = pitch_to(dy, hd);
+                    let mut yaw = if hd < 1e-6 { 0f32 } else { yaw_to(dx, dz) };
+                    let mut pitch = pitch_to(dy, hd);
                     if let Some(tbl) = table {
                         let st = tbl[oracle::index(face, quad, oracle::yaw_class(yaw), oracle::pitch_class(pitch), sneak)];
-                        if (st == 0 || tb.loose[st as usize] != want_canon || !self.gate_ok(st, want, x, y, z)) && !flip { continue; }
+                        if (st == 0 || tb.loose[st as usize] != want_canon || !self.gate_ok(st, want, x, y, z)) && !flip {
+                            // FREE_LOOK (Body.findClick): any look that gives the state, for a click on this point
+                            if !crate::cand::free_now() || !anyface { continue; }
+                            let mut got = false;
+                            'fl: for pc in 0..oracle::NPITCH { for yc in 0..oracle::NYAW {
+                                let s2 = tbl[oracle::index(face, quad, yc, pc, sneak)];
+                                if s2 == 0 || tb.loose[s2 as usize] != want_canon || !self.gate_ok(s2, want, x, y, z) { continue; }
+                                let (fy, fp) = (oracle::yaw_centre(yc), oracle::pitch_centre(pc));
+                                if !self.exact_click(x, y, z, want, nx, ny, nz, face, ax, ay, az, fy, fp, sneak) { continue; }
+                                yaw = fy; pitch = fp; got = true; break 'fl;
+                            } }
+                            if !got { continue; }
+                        }
                     }
                     // (`fd_no_occl`: only ever set by the MCSIM_FACELOG diagnostic, for a look through blocks)
                     let seen = !anyface && (self.fd_no_occl || (self.ray.cast(&self.g, ex, ey, ez, ax + dx * 0.01, ay + dy * 0.01, az + dz * 0.01, self.reach) && self.ray.hx == nx && self.ray.hy == ny && self.ray.hz == nz && self.ray.face == face as i32));

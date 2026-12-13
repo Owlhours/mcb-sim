@@ -481,6 +481,9 @@ pub fn run_until(schem: &Schem, tick_limit: i64, stop_at: i64, verbose: bool, or
     }
     for _ in 0..3 { sim.tick(); }
     sim.changes.clear();
+    // (127c323d, hostdiff ca06809: BuildRun under MCB_DETRAND) DetRand.resetEntityIds(ITEM_IDS = 2^24 + 2) after the
+    // settling ticks: the next entity (an item) gets 2^24 + 3; its id mod 4 decides when a resting item moves
+    if crate::rev::rev().stage >= 9 { sim.w.next_entity_id = (1 << 24) + 2; }
     let mut b = Bot::new(sim, grid, stock, scaffold_item, scaffold_state, oracle);
     b.max_ticks = tick_limit;
     b.stop_at = stop_at;

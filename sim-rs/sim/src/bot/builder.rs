@@ -109,6 +109,19 @@ impl Bot {
         self.status = "built".to_string();
         self.build_ticks = self.ticks;
         self.end_game();
+        // (reach, MCB_FREELOOK=5) the pistons no real look gave: the put-off pass once more with free look allowed for
+        // them, again for what rests on them, then the clean-up again
+        if crate::cand::free_look() == 5 && !self.time_short() && self.requeue_pistons() > 0 {
+            self.fl_pistons = true;
+            self.unreachable.clear();
+            self.bad_stand.clear();
+            let had = self.cells_placed;
+            self.deferred_pass(false);
+            self.undo_rope();
+            self.reconcile();
+            if self.cells_placed > had { self.deferred_pass(false); self.undo_rope(); self.reconcile(); }
+            self.end_game();
+        }
         if rv.repair && crate::ckpt::armed(self.ticks) { self.repair(); }
         // (revision "owndown") The last word on the scaffolding is had from the ground: the rounds above can end with
         // the bot up on the build, on what it put up to get there - and from up there it cannot take its own way
@@ -778,7 +791,7 @@ impl Bot {
     /// time goes to taking the scaffolding down. A pass that took no time is not counted; the pass that only mends
     /// what the bot broke itself is neither counted nor left out.
     pub fn deferred_pass(&mut self, traps: bool) {
-        let on = (crate::cand::on("stalldefer") || std::env::var_os("MCB_STALLDEFER").is_some()) && crate::ckpt::armed(self.ticks) && self.main_done && !self.mend_only;
+        let on = (crate::cand::on("stalldefer") || crate::sw::var_at("MCB_STALLDEFER", crate::rev::rev().stage).is_some()) && crate::ckpt::armed(self.ticks) && self.main_done && !self.mend_only;
         if on && self.stall_defer && self.ticks * 100 > self.max_ticks * crate::cand::num("MCSIM_STALLPCT", 35) { return; }
         let before = if on { self.standing_right() } else { 0 };
         let (t0, sc0) = (self.ticks, self.scaffold.len());
@@ -1426,6 +1439,22 @@ impl Bot {
             } else if st.is_some() { self.shut_in = 0; }
             let Some(st) = st else {
                 self.plan_fails += 1;
+                // FREE_LOOK (Builder.attempt): no stance gives the click with a real look and the look decides the state
+                { let fl = crate::cand::free_look();
+                  if fl != 0 && (fl != 3 || self.main_done) && (fl != 4 || self.main_done || kind_of(sp.first) != Kind::PistonBaseBlock) && (fl != 5 || self.fl_pistons || self.in_repair || kind_of(sp.first) != Kind::PistonBaseBlock) && !crate::cand::free_now() && !self.seal_refused && self.dbg_click + self.dbg_pillar_click == 0 {
+                    if let Some(tbl) = sp.table.as_ref() {
+                        let tbs = t();
+                        if crate::cand::look_decides(sp.first, tbs.loose[sp.first as usize], &tbs.loose, tbl) >= (if fl == 2 { 1 } else { 2 }) {
+                            crate::cand::FREE_NOW.store(true, std::sync::atomic::Ordering::Relaxed);
+                            let r = self.attempt(x, y, z, tg, sp, may_escape);
+                            crate::cand::FREE_NOW.store(false, std::sync::atomic::Ordering::Relaxed);
+                            if r == PLACED { return PLACED; }
+                            self.defer_why = "no face to click from anywhere";
+                            return DEFER;
+                        }
+                    }
+                  }
+                }
                 self.defer_why = if self.seal_refused { "would shut the bot in" } else if self.dbg_click + self.dbg_pillar_click == 0 { "no face to click from anywhere" } else if self.dbg_cut > 0 { "no way to a spot (a search was cut short)" } else if self.dbg_unsafe > 0 && self.dbg_dry == 0 { "no way to a spot (unsafe)" } else { "no way to a spot (all searches ran dry)" };
                 return DEFER;
             };

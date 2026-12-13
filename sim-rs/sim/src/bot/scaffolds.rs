@@ -828,7 +828,7 @@ impl Bot {
 /// (measurement) MCB_OWNDOWN_FORCE: the take-down of `own_down_now` keeps a round's leave to break through the build.
 fn own_down_force() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("MCB_OWNDOWN_FORCE").is_some())
+    *V.get_or_init(|| crate::sw::var_at("MCB_OWNDOWN_FORCE", crate::rev::rev().stage).is_some())
 }
 
 /// (measurement; both off) MCB_OD_FUTILE: a piece the clean-up failed on twice after putting up scaffolding for it is
@@ -836,11 +836,11 @@ fn own_down_force() -> bool {
 /// nothing new put up (`Bot::run_inner`). On the lead's 80 under six seeds the two together cost 4.5 passes a seed.
 pub fn od_futile() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("MCB_OD_FUTILE").is_some())
+    *V.get_or_init(|| crate::sw::var_at("MCB_OD_FUTILE", crate::rev::rev().stage).is_some())
 }
 pub fn od_final() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("MCB_OD_FINAL").is_some())
+    *V.get_or_init(|| crate::sw::var_at("MCB_OD_FINAL", crate::rev::rev().stage).is_some())
 }
 
 /// (candidate `hung`) Is a lost rope of `n` pieces whose top stands `h` above the floor of the build worth the climb

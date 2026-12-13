@@ -8,6 +8,17 @@ use crate::tables::*;
 #[derive(Default)]
 struct Need(Vec<(u16, i32)>);
 impl Bot {
+    /// Supplies.aimContainer: CHEST_DIRECT (127c323d, MCB_CHESTDIRECT) clicks the container's own block as a forced hit,
+    /// no turn; else the look at the container's fixed point (MCB_CHESTAIM, off, is refused).
+    pub fn aim_container(&mut self, first: &Stock) {
+        if crate::sw::sw().chest_direct && self.g.get(first.chest_x, first.chest_y, first.chest_z) != 0 {
+            let e = self.c.eye();
+            self.c.force_hit(direct_hit(first.chest_x, first.chest_y, first.chest_z, e[0], e[1], e[2]));
+            return;
+        }
+        self.look_at(first.chest_x as f64 + 0.5, first.chest_y as f64 + 0.45, first.chest_z as f64 + 0.7);
+    }
+
     /// Supplies.tempSlotsWanted: inventory slots the temporary blocks still to be taken on this trip need
     fn temp_slots_wanted(&self, need: &Need) -> i32 {
         let mut n = 0;
@@ -250,7 +261,7 @@ impl Bot {
                 self.stranded = false;
             }
             self.settle();
-            self.look_at(first.chest_x as f64 + 0.5, first.chest_y as f64 + 0.45, first.chest_z as f64 + 0.7);
+            self.aim_container(&first);
             self.c.click_use();
             self.tick();
             if !self.c.container_open() { self.tick(); if !self.c.container_open() { k += 1; continue; } }
@@ -401,7 +412,7 @@ impl Bot {
     /// its own pieces within BOUND_R, nothing new put up, until BOUND_LOW of them stand or none near is left.
     pub fn bound_check(&mut self) {
         let sw = crate::sw::sw();
-        if self.mi.bounding || self.cleaning || self.mi.starving || self.mi.quarrying || self.restocking || !(sw.bound && crate::ckpt::armed(self.ticks)) || !self.finite_supply() || self.ticks - self.mi.last_bound < sw.bound_gap { return; }
+        if self.mi.bounding || self.cleaning || self.mi.starving || self.mi.quarrying || self.restocking || !(sw.bound && (sw.upkeep_unarmed || crate::ckpt::armed(self.ticks))) || !self.finite_supply() || self.ticks - self.mi.last_bound < sw.bound_gap { return; }
         self.mi.last_bound = self.ticks;
         let mut carried = (self.loose_carried() + self.count(self.tower_item)) as i64;
         carried += self.in_depot(self.scaffold_item) as i64;   // (looseStates is empty)
@@ -442,7 +453,7 @@ impl Bot {
     /// Supplies.dropWatch (DROPWATCH): every DW_GAP ticks, its own temporary drops within DW_R are collected.
     pub fn drop_watch(&mut self) {
         let sw = crate::sw::sw();
-        if self.mi.dw_busy || self.cleaning || self.restocking || !(sw.dropwatch && crate::ckpt::armed(self.ticks)) || !self.finite_supply() || self.ticks - self.mi.last_dw < sw.dw_gap || !self.rope.is_empty() || !self.c.on_ground() { return; }
+        if self.mi.dw_busy || self.cleaning || self.restocking || !(sw.dropwatch && (sw.upkeep_unarmed || crate::ckpt::armed(self.ticks))) || !self.finite_supply() || self.ticks - self.mi.last_dw < sw.dw_gap || !self.rope.is_empty() || !self.c.on_ground() { return; }
         self.mi.last_dw = self.ticks;
         let li = self.c.lying_items(sw.dw_r);
         let mut n = 0;
@@ -466,7 +477,7 @@ impl Bot {
     /// blocks of the grid's margin. True if it dug (the bot has moved).
     pub fn quarry_check(&mut self, need: i32) -> bool {
         let sw = crate::sw::sw();
-        if self.mi.quarrying || self.cleaning || !(sw.quarry && crate::ckpt::armed(self.ticks)) || !self.finite_supply() || self.ticks - self.mi.last_quarry < sw.quarry_gap { return false; }
+        if self.mi.quarrying || self.cleaning || !(sw.quarry && (sw.upkeep_unarmed || crate::ckpt::armed(self.ticks))) || !self.finite_supply() || self.ticks - self.mi.last_quarry < sw.quarry_gap { return false; }
         let qi = self.quarry_item();
         if qi == 0 { return false; }
         let mut have = (self.loose_carried() + self.count(self.tower_item)) as i64;
@@ -535,4 +546,17 @@ impl Bot {
         self.collect_drops(0, false);
         self.mi.starving = false;
     }
+}
+
+/// Supplies.directHit: the hit on block (x,y,z) seen from the eye - the face whose normal points most toward the eye
+/// (3D data value) and the eye's nearest point on that face.
+pub fn direct_hit(x: i32, y: i32, z: i32, ex: f64, ey: f64, ez: f64) -> crate::physics::Hit {
+    let (dx, dy, dz) = (ex - (x as f64 + 0.5), ey - (y as f64 + 0.5), ez - (z as f64 + 0.5));
+    let (ax, ay, az) = (dx.abs(), dy.abs(), dz.abs());
+    let (mut px, mut py, mut pz) = ((x as f64 + 0.05).max((x as f64 + 0.95).min(ex)), (y as f64 + 0.05).max((y as f64 + 0.95).min(ey)), (z as f64 + 0.05).max((z as f64 + 0.95).min(ez)));
+    let face: u8;
+    if ay >= ax && ay >= az { face = if dy < 0.0 { 0 } else { 1 }; py = if dy < 0.0 { y as f64 } else { y as f64 + 1.0 }; }
+    else if az >= ax { face = if dz < 0.0 { 2 } else { 3 }; pz = if dz < 0.0 { z as f64 } else { z as f64 + 1.0 }; }
+    else { face = if dx < 0.0 { 4 } else { 5 }; px = if dx < 0.0 { x as f64 } else { x as f64 + 1.0 }; }
+    crate::physics::Hit { pos: crate::geom::p(x, y, z), face, loc: [px, py, pz], inside: false }
 }
