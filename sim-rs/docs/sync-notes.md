@@ -13,7 +13,9 @@ shared; mcsim ~3 min per dev130 set, Java ~45-60 min per dev130 set).
   `m0` (7218257), `micro` (4f45fa8 = dfdcf6c), `354607e3` (354607e, stage 6: int2 - the deaths fixes, the hugefix supply
   upkeep, CLIMBH scoped to the capped depot, TOPBAD), `0387bc02` (0387bc0, stage 7: tests only - Scaffolds.ropeTaken /
   ropeDropSince and Sw.resolve are extractions with the same behaviour, Sw.DEFAULTS as at stage 6), `1885a4b7` (1885a4b,
-  stage 8: int3 survival switches, shulker-box logistics, huge round 2 knobs; the default, alias `latest`). Older: `covertour` (= MCB Builder
+  stage 8: int3 survival switches, shulker-box logistics, huge round 2 knobs), `127c323d` (127c323, stage 9, alias
+  `e0fe6844`: release 1.3.0 - the switch fold, reach, CHESTDIRECT; e0fe684..127c323 re-records gate rows only; the default,
+  alias `latest`). Older: `covertour` (= MCB Builder
   7250ad0/eb9b62d) and the simulator-era names.
 - The snapshot (`port/java`) stays at 354607e: the members 0387bc02 added (Scaffolds.ropeTaken, inlined in `undo_rope`;
   Scaffolds.ropeDropSince, inlined in `hung_way_back`; Sw.resolve, the rule of `env_at`) get their `map.tsv` lines when
@@ -37,6 +39,33 @@ shared; mcsim ~3 min per dev130 set, Java ~45-60 min per dev130 set).
   the variable directly, gated by the stage that brought them. Switches that are off by default and not ported are
   refused (`not_ported` list in sw.rs; GAP sub-switches in `bot/gap.rs`).
 
+- What acts where (127c323d on, = e0fe6844): the switch fold (e1957a2: 82 dead switches removed, 100 folded into permanent code) -
+  `sw::var_at` hides every `MCB_*` variable the 127c323d tree no longer reads (`READ_9`, grepped from core + adapter),
+  in `sw.rs`, `rev.rs` (via `ENV_STAGE`), `gap.rs` and the old candidate variables; a folded `Sw.env` switch keeps its
+  `default_of` entry (and is not turned off by MCB_STOCK). On everywhere: reach's HOPPERFLOOR, SWEEPBACK=1, SEALGROUND,
+  FREELOOK=5 (ports cherry-picked from the reach-fable line, read in `cand.rs` only from stage 9; LOWCOL / AIMX ported,
+  off), CHESTDIRECT (`Bot::aim_container`: the depot's chest click is a forced hit, no turn), TOWERSTRIP (the depot keeps
+  the old strip rule: no code). BOUND / DROPWATCH / QUARRY no longer wait for `ckpt::armed` (`upkeep_unarmed`). Capped
+  env: DetRand's entity ids (ITEM_IDS = 2^24 + 2 after the settling ticks; a falling block takes an id). The survival
+  bundle (Sw.SURVIVAL_ONLY: FIGHT, TILL, HARVEST, LEVEL(GAP), LOGOFF, LEFTCLEAR, LEFTPAIR, SUPPLYFIX(+WAITCAP), PITESCAPE,
+  STRANDHOLD, ATTACKREL, CREEPER, UNTRAP, EGESCAPE, TREEFELL, OOSMEMO, FIGHTSTALE, FIGHTWATER, PUTSPARE ...) has no
+  default here: mcsim on this line has no survival world (`mcsim surv` lives on the m130-gated line); set by hand each is
+  refused, as are FLUIDS / FLUIDJUDGE / PASSFULL, HOTFLOOR, REPAIR, ROPENIGHT, SAFETY40, HELPEARLY, CHESTAIM,
+  DETRAND_SALT, MCB_TIMER when set (the depot has no timer gate: Java's timer acts only then) and MCB_HOPPERFLOOR=2.
+  Judge changes (grass/dirt rules, the layer above the box) cannot act in the depot (no random ticks: grass and dirt never
+  swap): not ported. The MCBX_* speed work (planner memos, FASTPHYS, hopper tickers) is off by default and gives the same
+  answers: no code. Snapshot stays at 354607e (no `port.py finish`); 127c323d's new members get `map.tsv` lines when it moves.
+  Stances step 3's new in-grid test for a column top is guarded by stage 9 (review of this port; unguarded it could
+  drop a `floating` candidate at stage <= 8 for a bottom-layer cell). Capped env: the entity-id reset is unconditional
+  at stage 9 (Java: only under MCB_DETRAND, which the capped runs set).
+  Checked (127c323d): dev130 at 4096,-4096 against the fresh 127c323 rows verdicts 130/130, exact 127/130 (38bef115,
+  5f74a607, 81f49223, the same three as at 354607e3 .. 1885a4b7). 6704725e, which Java e0fe684 ran 11 ticks longer
+  (12,652), is 12,641 in Java 127c323 as in mcsim: run-to-run variation in Java, not the port. Guard: `--rev 1885a4b7`
+  rows identical to e0ff5a69d2's. The fresh capped rows of e0fe684 (sy-e0fe6844-rb5/-shap20) all crashed in Java (no
+  detrand agent); against the 238a315 capped rows (m130-rb5/-shap20), pooled: pass
+  agreement 0.833 (20/24; 5753c5a2 and three shap20 builds differ), Spearman(missing) 0.880. No survival check is possible on
+  this line (no survival world: `mcsim surv` lives on the m130-gated line, whose stage numbering differs - merging the
+  two lines is an owner decision).
 - What acts where (354607e3 on): the deaths fixes (CATCH, SAFEPUSH, EDGEGUARD, NARROWGUARD, HANGBREAK, FOOTFIX, LEANFIX,
   SWEEPGUARD, TOPBAD, QUARRYWALK) act only where falls hurt - mcsim has no fall damage, so they have no Rust code
   (map.tsv). The exception is STEPSAFE: it is not gated on fall damage, so the rope take-down's step-off fall on the
