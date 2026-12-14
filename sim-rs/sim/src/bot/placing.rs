@@ -105,6 +105,8 @@ impl Bot {
         let believed = self.g.get(nx, ny, nz);
         let q = crate::geom::p(nx, ny, nz);
         if believed == 0 || self.c.w.get(q) != believed { return true; }
+        // (f47a472a, Placing.EXACT_SELF) the bot's own body in the cell, after the main programme: the table answers
+        if crate::sw::sw().exact_self && self.main_done && self.body_in(x, y, z) { return true; }
         let pred = self.oracle.predict(&self.c.w, it, q, face as u8, [ax, ay, az], false, yaw, pitch, sneak);
         let pa = self.oracle.placed_at;
         pred != 0 && tb.loose[pred as usize] == tb.loose[want as usize] && self.gate_ok(pred, want, x, y, z) && pa.x == x && pa.y == y && pa.z == z

@@ -132,6 +132,9 @@ pub struct Sw {
     pub chest_direct: bool,
     /// (ckpt-resume fix c045939) BOUND, DROPWATCH and QUARRY no longer wait for Ckpt.armed
     pub upkeep_unarmed: bool,
+    /// (f47a472a) Placing.EXACT_SELF (MCB_EXACTSELF, on by default): after the main programme, exactClick answers from the
+    /// placement table when the bot's own body is in the target cell
+    pub exact_self: bool,
 }
 
 fn var(name: &str) -> Option<String> { std::env::var(name).ok() }
@@ -147,8 +150,13 @@ pub fn var_at(name: &str, stage: u8) -> Option<String> {
 /// (79e6d2a4 = b5449854) the variables the Java tree reads from stage 10 on besides READ_9: default3's catch fix (Body.CATCH_SIDE,
 /// CATCH_SIDE_MIN, BLOCK_DOWN).
 const READ_10: [&str; 3] = ["MCB_BLOCKDOWN", "MCB_CATCHSIDE", "MCB_CATCHSIDE_MIN"];
+/// (f47a472a) read from stage 11 on besides READ_10: default3's straggler repair (Placing.EXACT_SELF, Builder.END_DOWN /
+/// Body.BD_HALF).
+const READ_11: [&str; 2] = ["MCB_ENDDOWN", "MCB_EXACTSELF"];
 /// Does the Java tree of `stage` read the variable `name`? (Before stage 9 every one counts as read.)
-fn read_at(name: &str, stage: u8) -> bool { stage < 9 || READ_9.contains(&name) || (stage >= 10 && READ_10.contains(&name)) }
+fn read_at(name: &str, stage: u8) -> bool {
+    stage < 9 || READ_9.contains(&name) || (stage >= 10 && READ_10.contains(&name)) || (stage >= 11 && READ_11.contains(&name))
+}
 /// rev.rs: the stage whose environment the revision flags read while `make` builds a revision after covertour (0 = as set).
 pub static ENV_STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -185,6 +193,10 @@ fn default_of(name: &str, stage: u8) -> Option<&'static str> {
         // and the bdOwned test of mayBreak, true only for blocks blockDown put down) runs only inside strandHold, which
         // MCB_STRANDHOLD (survival world only, refused here) turns on.
         ("MCB_CATCHSIDE", "1", 10), ("MCB_BLOCKDOWN", "1", 10),
+        // ---- f47a472a (default3's straggler repair, every env): Placing.exactClick trusts the table when the bot's own
+        // body is in the target cell, once the main programme is over (Sw.exact_self, placing.rs). MCB_ENDDOWN stays off
+        // (refused below).
+        ("MCB_EXACTSELF", "1", 11),
     ];
     if stage >= 9 && SURVIVAL_ONLY_9.contains(&name) { return None; }
     d.iter().find(|e| e.0 == name && stage >= e.2).map(|e| e.1)
@@ -296,6 +308,7 @@ fn make(stage: u8) -> Sw {
         rs_loose: if s8 { int_or("MCB_RS_LOOSE", -1) as i32 } else { -1 }, rs_tower: if s8 { int_or("MCB_RS_TOWER", -1) as i32 } else { -1 },
         chest_direct: s9 && e("MCB_CHESTDIRECT").is_some(),
         upkeep_unarmed: s9,
+        exact_self: stage >= 11 && e("MCB_EXACTSELF").is_some(),
     };
     // switches that are off by default and not ported: a run that asks for one is refused rather than predicted wrongly
     let not_ported: &[(&str, u8)] = &[("MCB_SNEAKCHECK", 1), ("MCB_CHEAT", 2), ("MCB_EG_HOPE", 2), ("MCB_EG_KEEP", 2), ("MCB_ANYLAST", 3), ("MCB_RECYCLE", 3),
@@ -313,7 +326,10 @@ fn make(stage: u8) -> Sw {
         ("MCB_LEFTCLEAR", 9), ("MCB_LEFTPAIR", 9), ("MCB_SUPPLYFIX", 9), ("MCB_SUPPLYWAITCAP", 9), ("MCB_PITESCAPE", 9), ("MCB_STRANDHOLD", 9),
         ("MCB_ATTACKREL", 9), ("MCB_UNTRAP", 9), ("MCB_EGESCAPE", 9), ("MCB_TREEFELL", 9), ("MCB_OOSMEMO", 9), ("MCB_PUTSPARE", 9),
         ("MCB_ROPENIGHT", 9), ("MCB_REPAIR", 9), ("MCB_HOTFLOOR", 9), ("MCB_SAFETY40", 9), ("MCB_FLUIDS", 9), ("MCB_FLUIDJUDGE", 9),
-        ("MCB_PASSFULL", 9), ("MCB_HELPEARLY", 9), ("MCB_CHESTAIM", 9), ("MCB_DETRAND_SALT", 9)];
+        ("MCB_PASSFULL", 9), ("MCB_HELPEARLY", 9), ("MCB_CHESTAIM", 9), ("MCB_DETRAND_SALT", 9),
+        // f47a472a: MCB_ENDDOWN (off; Builder.endGame's descend when the first clean-up found the bot stranded, Body.BD_HALF,
+        // blockDownStrand's walk to a free side) - it runs Body.blockDown, which mcsim does not model
+        ("MCB_ENDDOWN", 11)];
     for &(n, st) in not_ported {
         if stage >= st && env_at(n, stage).map_or(false, |v| !(n == "MCB_SHULKER" && v.trim() == "0")) { eprintln!("{n} is not ported to the simulator (see port/map.tsv)"); std::process::exit(2); }
     }

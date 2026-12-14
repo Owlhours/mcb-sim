@@ -24,7 +24,9 @@ pub struct Rev {
     /// switches are not read; reach's HOPPERFLOOR, SWEEPBACK, SEALGROUND, FREELOOK=5 and CHESTDIRECT on everywhere; the
     /// survival bundle on in a survival world only, which mcsim does not model), 10 = `79e6d2a4` (alias b5449854 - b544985..79e6d2a changes the README only; default3's catch fix:
     /// MCB_CATCHSIDE and MCB_BLOCKDOWN on by default; the side catch acts only where falls hurt and the loose-block
-    /// descend only inside STRANDHOLD, a survival-world switch: neither acts in the depot or capped env).
+    /// descend only inside STRANDHOLD, a survival-world switch: neither acts in the depot or capped env), 11 = `f47a472a`
+    /// (default3's straggler repair: MCB_EXACTSELF on by default - after the main programme exactClick trusts the table when
+    /// the bot's body is in the target cell; MCB_ENDDOWN off, refused).
     /// The switches these commits brought are in `sw.rs` (`Sw.env` defaults by stage).
     pub stage: u8,
     /// at or after 2d9a193 (a's master of 2026-11-13: remembered ways out, hazards, last-resort placements, end game)
@@ -155,7 +157,7 @@ pub struct Rev {
 
 static REV: OnceLock<Rev> = OnceLock::new();
 
-pub const NAMES: [&str; 37] = ["f6b21f4", "2d9a193", "mend", "orphan", "close", "chain", "careful", "fewfloat", "escape", "askonce", "plankeep", "thoughtway", "repair", "ropefar", "excavate", "minefence", "lastbreak", "samefail", "weblate", "nearclean", "hungtower", "magmasneak", "nostrand", "dearbreak", "nostand", "walkway", "covertour", "qimprove", "q3c", "sl", "m0", "micro", "354607e3", "0387bc02", "1885a4b7", "127c323d", "79e6d2a4"];
+pub const NAMES: [&str; 38] = ["f6b21f4", "2d9a193", "mend", "orphan", "close", "chain", "careful", "fewfloat", "escape", "askonce", "plankeep", "thoughtway", "repair", "ropefar", "excavate", "minefence", "lastbreak", "samefail", "weblate", "nearclean", "hungtower", "magmasneak", "nostrand", "dearbreak", "nostand", "walkway", "covertour", "qimprove", "q3c", "sl", "m0", "micro", "354607e3", "0387bc02", "1885a4b7", "127c323d", "79e6d2a4", "f47a472a"];
 
 fn make(name: &str) -> Rev {
     // (the revisions after covertour have every flag of covertour; what they change is in sw.rs, by stage)
@@ -165,7 +167,8 @@ fn make(name: &str) -> Rev {
         "0387bc02" | "0387bc0" => (7, "0387bc02"),
         "1885a4b7" | "1885a4b" => (8, "1885a4b7"),
         "127c323d" | "127c323" | "e0fe6844" | "e0fe684" => (9, "127c323d"),
-        "79e6d2a4" | "79e6d2a" | "b5449854" | "b544985" | "latest" => (10, "79e6d2a4"), _ => (0, "") };
+        "79e6d2a4" | "79e6d2a" | "b5449854" | "b544985" => (10, "79e6d2a4"),
+        "f47a472a" | "f47a472" | "latest" => (11, "f47a472a"), _ => (0, "") };
     if stage > 0 {
         // (127c323d, switches e1957a2) the folded and removed switches are not read any more: their variables are ignored
         crate::sw::ENV_STAGE.store(stage, std::sync::atomic::Ordering::Relaxed);
