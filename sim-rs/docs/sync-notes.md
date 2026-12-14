@@ -14,8 +14,9 @@ shared; mcsim ~3 min per dev130 set, Java ~45-60 min per dev130 set).
   upkeep, CLIMBH scoped to the capped depot, TOPBAD), `0387bc02` (0387bc0, stage 7: tests only - Scaffolds.ropeTaken /
   ropeDropSince and Sw.resolve are extractions with the same behaviour, Sw.DEFAULTS as at stage 6), `1885a4b7` (1885a4b,
   stage 8: int3 survival switches, shulker-box logistics, huge round 2 knobs), `127c323d` (127c323, stage 9, alias
-  `e0fe6844`: release 1.3.0 - the switch fold, reach, CHESTDIRECT; e0fe684..127c323 re-records gate rows only; the default,
-  alias `latest`). Older: `covertour` (= MCB Builder
+  `e0fe6844`: release 1.3.0 - the switch fold, reach, CHESTDIRECT; e0fe684..127c323 re-records gate rows only),
+  `79e6d2a4` (79e6d2a, stage 10, alias `b5449854`: default3's catch fix - MCB_CATCHSIDE and MCB_BLOCKDOWN on;
+  b544985..79e6d2a changes the README only; the default, alias `latest`). Older: `covertour` (= MCB Builder
   7250ad0/eb9b62d) and the simulator-era names.
 - The snapshot (`port/java`) stays at 354607e: the members 0387bc02 added (Scaffolds.ropeTaken, inlined in `undo_rope`;
   Scaffolds.ropeDropSince, inlined in `hung_way_back`; Sw.resolve, the rule of `env_at`) get their `map.tsv` lines when
@@ -39,6 +40,24 @@ shared; mcsim ~3 min per dev130 set, Java ~45-60 min per dev130 set).
   the variable directly, gated by the stage that brought them. Switches that are off by default and not ported are
   refused (`not_ported` list in sw.rs; GAP sub-switches in `bot/gap.rs`).
 
+- What acts where (79e6d2a4 on, = b5449854): default3's catch fix, both on by default in every env (Sw.DEFAULTS,
+  `default_of` stage 10). MCB_CATCHSIDE (Body.catchSide / catchClick: the catch's "edge" and "nofloor" landings get a
+  piece in a neighbouring column, on falls of MCB_CATCHSIDE_MIN=6+) lives inside the catch, which runs only under
+  `CATCH && rules.fallDamage`: no Rust code, as for CATCH. MCB_BLOCKDOWN (Body.blockDown, bdPlace, bdFree, bdOwn /
+  bdOwned; Builder.blockDownStrand) is called only from Builder.strandHold, i.e. under MCB_STRANDHOLD, a
+  Sw.SURVIVAL_ONLY switch (no default here, refused when set); `mayBreak`'s new `bdOwned` test is true only for blocks
+  blockDown put down, so it is false in the depot and capped env: no Rust code. The three new variables (MCB_CATCHSIDE,
+  MCB_CATCHSIDE_MIN, MCB_BLOCKDOWN) are read from stage 10 (`READ_10`, `read_at`). Nothing new on the refuse list (both
+  switches are on by default). Adapter changes (CatchTest, DescendTest, ScaffoldTable) are test tools. Snapshot stays at
+  354607e; these members get `map.tsv` lines when it moves. (An earlier sync of b544985 made the same port, 609d2e2,
+  which never reached simsync/main; this one reuses it under the name 79e6d2a4.)
+  Checked (79e6d2a4): dev130 at 4096,-4096 against the fresh 79e6d2a rows verdicts 130/130, exact 127/130 (38bef115,
+  5f74a607, 81f49223, as at every sync since 354607e3); mcsim's rows at 79e6d2a4 equal its 127c323d rows (timing columns
+  aside). Guard: `--rev 127c323d` rows identical to 4ee23c76d0's (130/130). The reused capped rows (sy-b5449854-rb5 /
+  -shap20) are all Java CRASHes (no detrand agent, as at e0fe684 and b544985); against the stored 238a315 rows (m130-rb5
+  / -shap20): pass agreement 20/24 = 0.833, Spearman(missing) 0.880 (5753c5a2, 81f49223, 933080a4, f6c88557 differ; as
+  at 127c323d). Survival / A/B arms: not checkable on this line (no `mcsim surv`: the jobs exit 2). Note for whoever
+  runs `simsync.py checks` here: its arm jobs still start (8 seeds each) and take over 50 minutes just to exit 2.
 - What acts where (127c323d on, = e0fe6844): the switch fold (e1957a2: 82 dead switches removed, 100 folded into permanent code) -
   `sw::var_at` hides every `MCB_*` variable the 127c323d tree no longer reads (`READ_9`, grepped from core + adapter),
   in `sw.rs`, `rev.rs` (via `ENV_STAGE`), `gap.rs` and the old candidate variables; a folded `Sw.env` switch keeps its
