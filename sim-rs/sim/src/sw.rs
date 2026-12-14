@@ -141,9 +141,14 @@ fn var(name: &str) -> Option<String> { std::env::var(name).ok() }
 const READ_9: [&str; 228] = ["MCB_AIMX", "MCB_ANYFACE", "MCB_ATTACHFIRST", "MCB_ATTACH_MINH", "MCB_ATTACH_PEN", "MCB_ATTACKREL", "MCB_BOUND_FRAC", "MCB_BOUND_GAP", "MCB_BOUND_IDLE_D", "MCB_BOUND_LOW", "MCB_BOUND_R", "MCB_BOXTOOL", "MCB_BOX_ALL", "MCB_BOX_FAR", "MCB_BOX_MIN", "MCB_BOX_R", "MCB_BOX_RELOAD", "MCB_BOX_RIM", "MCB_BOX_STAND_DOWN", "MCB_BOX_STAND_R", "MCB_BOX_WALK", "MCB_CATCH", "MCB_CATCH_MIN", "MCB_CATCH_RESERVE", "MCB_CELLCLEAR", "MCB_CHEAT", "MCB_CHESTAIM", "MCB_CHESTDIRECT", "MCB_CKPT_AT", "MCB_CKPT_LOG", "MCB_CKPT_SAVE", "MCB_CKPT_STOP", "MCB_CLEARSTOCK", "MCB_CLIENT_FREEFALL", "MCB_CLIMBH", "MCB_CLIMBH_SCOPE", "MCB_CREEPER", "MCB_CREEPER_WAIT", "MCB_CURDUMP", "MCB_CURDUMP_AT", "MCB_DEPOT_PACE_MIN", "MCB_DETPROBE", "MCB_DETPROBE_DUMP", "MCB_DETRAND", "MCB_DETRAND_SALT", "MCB_DET_HTRACE", "MCB_DW_GAP", "MCB_DW_R", "MCB_EAT", "MCB_EAT_HP", "MCB_EGESCAPE", "MCB_FASTUNDO", "MCB_FIGHT", "MCB_FIGHTSTALE", "MCB_FIGHTWATER", "MCB_FIGHT_IGNORE", "MCB_FIGHT_JITTER", "MCB_FIGHT_MAX", "MCB_FIGHT_R", "MCB_FIGHT_TURN", "MCB_FLEE", "MCB_FLOODGUARD", "MCB_FLOODSEAL", "MCB_FLUIDJUDGE", "MCB_FLUIDS", "MCB_FLUIDS_EARLY", "MCB_FLUIDS_LCAP", "MCB_FLUIDS_SCAFMAX", "MCB_FLUIDS_STRICT", "MCB_FLUIDS_WCAP", "MCB_FOOTMEMO_CHECK", "MCB_FREELOOK", "MCB_FREELOOK_LOG", "MCB_FROM_TICK", "MCB_GAP_COST", "MCB_GAP_DOWNMAX", "MCB_GAP_MAX", "MCB_GIVE_COST", "MCB_GRASSDIRT", "MCB_HARNESS_FALLS", "MCB_HARVEST", "MCB_HELPEARLY", "MCB_HOPPERFLOOR", "MCB_HOTFLOOR", "MCB_HOTFLOOR_COST", "MCB_HUTNIGHT", "MCB_KEEP2_D", "MCB_KEEP_MAX", "MCB_LAVAGUARD", "MCB_LEFTCLEAR", "MCB_LEFTPAIR", "MCB_LEVEL", "MCB_LEVELGAP", "MCB_LEVEL_CARRY", "MCB_LEVEL_KEEP", "MCB_LEVEL_MAX", "MCB_LOGOFF", "MCB_LOWCOL", "MCB_MTRACE", "MCB_NAVQ_CHECK", "MCB_NEARCLEAN_W", "MCB_NOT_A_SWITCH", "MCB_OOSMEMO", "MCB_PARANOID", "MCB_PASSFULL", "MCB_PICKUP_MIN", "MCB_PICK_CLIMB_MIN", "MCB_PICK_DY", "MCB_PICK_ROOM", "MCB_PICK_ROUNDS", "MCB_PICK_UP", "MCB_PINALL", "MCB_PITESCAPE", "MCB_PITESCAPE_MAX", "MCB_PUTSPARE", "MCB_QUARRY_GAP", "MCB_QUARRY_MARGIN", "MCB_QUARRY_MIN", "MCB_QUARRY_N", "MCB_REACHDIAG", "MCB_RECOVER", "MCB_RECOVER_JUDGE", "MCB_RECOVER_WAIT", "MCB_REPAIR", "MCB_REPAIR_AT", "MCB_REPLAY", "MCB_REPLAY_ARM", "MCB_REPLAY_BOX", "MCB_REPLAY_BRANCH", "MCB_REPLAY_CAMPAIGN", "MCB_REPLAY_CLASSES", "MCB_REPLAY_DETAIL", "MCB_REPLAY_DIRTY", "MCB_REPLAY_HARNESS", "MCB_REPLAY_SHA", "MCB_RESUME", "MCB_ROPEKEEP_D", "MCB_ROPEKEEP_MAX", "MCB_ROPENIGHT", "MCB_ROPEOUT_D", "MCB_ROPEOUT_H", "MCB_ROPEOUT_N", "MCB_ROPESTAY_BACKN", "MCB_ROPESTAY_DOWN", "MCB_ROPESTAY_DY", "MCB_ROPESTAY_MAX", "MCB_ROPESTAY_MIN", "MCB_ROPESTAY_N", "MCB_ROPE_LITTER", "MCB_RS_LOOSE", "MCB_RS_TOWER", "MCB_SAFEPUSH", "MCB_SAFETY40", "MCB_SCAFDUMP", "MCB_SCAFDUMP_EVERY", "MCB_SEALGROUND", "MCB_SEED", "MCB_SHULKER", "MCB_SITE", "MCB_SLEEP", "MCB_SNOWDIG", "MCB_SNOWDIG_COST", "MCB_SNOWDIG_PIT", "MCB_SNOWGUARD", "MCB_STEPOFF_FALL16", "MCB_STOCK", "MCB_STRANDDIAG", "MCB_STRANDHOLD", "MCB_STRANDHOLD_MAX", "MCB_STRANDHOLD_ROUNDS", "MCB_STRANDHOLD_WAIT", "MCB_STRAYBOX", "MCB_SUPPLYFIX", "MCB_SUPPLYFIX_ROUNDS", "MCB_SUPPLYFIX_TRIES", "MCB_SUPPLYFIX_WAIT", "MCB_SUPPLYFIX_WAITS", "MCB_SUPPLYWAITCAP", "MCB_SURVEYDIAG", "MCB_SURV_BOTTLES", "MCB_SURV_BREAKABLE", "MCB_SURV_DET", "MCB_SURV_DET_NOORDER", "MCB_SURV_DET_ORDERED", "MCB_SURV_ENV", "MCB_SURV_FORTUNE", "MCB_SURV_LOOSE", "MCB_SURV_MAXDEATHS", "MCB_SURV_MOAT", "MCB_SURV_MOBR", "MCB_SURV_MOVECHEST", "MCB_SURV_NOMOBS", "MCB_SURV_NOSKIP", "MCB_SURV_RELIEF", "MCB_SURV_SCAF", "MCB_SURV_SLACK", "MCB_SURV_SPARE", "MCB_SURV_TERRAIN", "MCB_SURV_TICKS", "MCB_SURV_TIME", "MCB_SURV_TORCHES", "MCB_SURV_WATER", "MCB_SWEEPBACK", "MCB_SWIM", "MCB_SWIMUP", "MCB_THRIFT_MIN", "MCB_TILL", "MCB_TIMELINE", "MCB_TIMER", "MCB_TIMER_SITE", "MCB_TIMER_WHEN", "MCB_TL_EVERY", "MCB_TOOLS", "MCB_TORCHES", "MCB_TOWERSTRIP", "MCB_TRACE", "MCB_TRACE2", "MCB_TREEFELL", "MCB_TREEFELL_WAIT", "MCB_TS_PER", "MCB_UNDOPICK_R", "MCB_UNTRAP", "MCB_UNTRAP_MAX", "MCB_VERBOSE", "MCB_VERBOSE_FROM", "MCB_VERBOSE_TO", "MCB_WATCH", "MCB_WORK"];
 /// The process environment as the Java bot of `stage` reads it: from stage 9 on, a variable it no longer reads is unset.
 pub fn var_at(name: &str, stage: u8) -> Option<String> {
-    if stage >= 9 && !READ_9.contains(&name) { return None; }
+    if !read_at(name, stage) { return None; }
     var(name)
 }
+/// (79e6d2a4 = b5449854) the variables the Java tree reads from stage 10 on besides READ_9: default3's catch fix (Body.CATCH_SIDE,
+/// CATCH_SIDE_MIN, BLOCK_DOWN).
+const READ_10: [&str; 3] = ["MCB_BLOCKDOWN", "MCB_CATCHSIDE", "MCB_CATCHSIDE_MIN"];
+/// Does the Java tree of `stage` read the variable `name`? (Before stage 9 every one counts as read.)
+fn read_at(name: &str, stage: u8) -> bool { stage < 9 || READ_9.contains(&name) || (stage >= 10 && READ_10.contains(&name)) }
 /// rev.rs: the stage whose environment the revision flags read while `make` builds a revision after covertour (0 = as set).
 pub static ENV_STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -174,6 +179,12 @@ fn default_of(name: &str, stage: u8) -> Option<&'static str> {
         ("MCB_STRANDHOLD", "1", 9), ("MCB_ATTACKREL", "1", 9), ("MCB_CREEPER", "7", 9), ("MCB_UNTRAP", "1", 9), ("MCB_EGESCAPE", "1", 9),
         ("MCB_FIGHTWATER", "1", 9), ("MCB_LEFTPAIR", "1", 9), ("MCB_PUTSPARE", "1", 9), ("MCB_TREEFELL", "2", 9), ("MCB_LEVELGAP", "1", 9),
         ("MCB_OOSMEMO", "1", 9), ("MCB_FIGHTSTALE", "1", 9),
+        // ---- 79e6d2a4 (= b5449854: default3's catch fix, every env). Nothing in mcsim reads them: MCB_CATCHSIDE (Body.catchSide, the
+        // side catch onto a neighbouring column) lives inside the catch, which acts only where falls hurt
+        // (Rules.fallDamage: not in the depot or capped env); MCB_BLOCKDOWN (Body.blockDown via Builder.blockDownStrand,
+        // and the bdOwned test of mayBreak, true only for blocks blockDown put down) runs only inside strandHold, which
+        // MCB_STRANDHOLD (survival world only, refused here) turns on.
+        ("MCB_CATCHSIDE", "1", 10), ("MCB_BLOCKDOWN", "1", 10),
     ];
     if stage >= 9 && SURVIVAL_ONLY_9.contains(&name) { return None; }
     d.iter().find(|e| e.0 == name && stage >= e.2).map(|e| e.1)
@@ -190,7 +201,7 @@ const SURVIVAL_ONLY_9: [&str; 32] = ["MCB_STRAYBOX", "MCB_LAVAGUARD", "MCB_SNOWG
 /// (From stage 9 a switch Java no longer reads is not read here either: a folded one keeps its default even under
 /// MCB_STOCK, a removed one is off.)
 pub fn env_at(name: &str, stage: u8) -> Option<String> {
-    if stage >= 9 && !READ_9.contains(&name) { return default_of(name, stage).map(|s| s.to_string()); }
+    if !read_at(name, stage) { return default_of(name, stage).map(|s| s.to_string()); }
     if let Some(v) = var(name) { return if v == "off" { None } else { Some(v) }; }
     if var("MCB_STOCK").is_some() { return None; }
     default_of(name, stage).map(|s| s.to_string())
