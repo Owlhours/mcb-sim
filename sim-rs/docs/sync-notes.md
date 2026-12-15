@@ -16,7 +16,8 @@ shared; mcsim ~3 min per dev130 set, Java ~45-60 min per dev130 set).
   stage 8: int3 survival switches, shulker-box logistics, huge round 2 knobs), `127c323d` (127c323, stage 9, alias
   `e0fe6844`: release 1.3.0 - the switch fold, reach, CHESTDIRECT; e0fe684..127c323 re-records gate rows only),
   `79e6d2a4` (79e6d2a, stage 10, alias `b5449854`: default3's catch fix - MCB_CATCHSIDE and MCB_BLOCKDOWN on;
-  b544985..79e6d2a changes the README only; the default, alias `latest`). Older: `covertour` (= MCB Builder
+  b544985..79e6d2a changes the README only), `f47a472a` (f47a472, stage 11: default3's straggler repair -
+  MCB_EXACTSELF on, MCB_ENDDOWN off and refused; the default, alias `latest`). Older: `covertour` (= MCB Builder
   7250ad0/eb9b62d) and the simulator-era names.
 - The snapshot (`port/java`) stays at 354607e: the members 0387bc02 added (Scaffolds.ropeTaken, inlined in `undo_rope`;
   Scaffolds.ropeDropSince, inlined in `hung_way_back`; Sw.resolve, the rule of `env_at`) get their `map.tsv` lines when
@@ -40,6 +41,22 @@ shared; mcsim ~3 min per dev130 set, Java ~45-60 min per dev130 set).
   the variable directly, gated by the stage that brought them. Switches that are off by default and not ported are
   refused (`not_ported` list in sw.rs; GAP sub-switches in `bot/gap.rs`).
 
+- What acts where (f47a472a on): default3's straggler repair (owner 12-14). MCB_EXACTSELF, on by default in every env
+  (Sw.DEFAULTS, `default_of` stage 11): Placing.exactClick answers true from the placement table, without asking the
+  game, once `mainDone` and when the bot's own body is in the target cell (`bodyIn`): `placing.rs::exact_click`, guarded
+  by `Sw.exact_self` (stage >= 11 and Sw.env). It acts in the depot: 10 of the 130 dev130 builds change against
+  79e6d2a4. The counter exactSelf is not in metrics(): not ported. MCB_ENDDOWN (off; Builder.endGame's descend after a
+  stranded first clean-up, blockDownStrand's half-height support and walk to a free side, Body.BD_HALF) runs
+  Body.blockDown, which mcsim does not model: refused (`not_ported`, stage 11). Both variables are read from stage 11
+  (`READ_11`). Snapshot stays at 354607e; these members get `map.tsv` lines when it moves.
+  Checked (f47a472a): dev130 at 4096,-4096 against the fresh f47a472 rows verdicts 130/130, exact 127/130 (38bef115,
+  5f74a607, 81f49223, as at every sync since 354607e3; the old binary's 79e6d2a4 rows give 119/130 on the same rows, so
+  the port accounts for 8 exact builds). Guard: `--rev 79e6d2a4` rows identical to efc44343e3's (130/130). The
+  fresh capped and survival rows (sy-f47a472a-rb5 / -shap20 / -sv43 / -mid12) are all Java CRASHes again (no detrand
+  agent). Against the stored 238a315 capped rows (m130-rb5 / -shap20): pass agreement 20/24 = 0.833, Spearman(missing)
+  0.859 (5753c5a2, 81f49223, 933080a4, c78cfc10 differ). EXACTSELF turns c78cfc10 and f6c88557 from FAIL to PASS in
+  mcsim (both FAIL at 79e6d2a4 in the old and the new binary alike); 238a315 predates EXACTSELF, so those rows cannot
+  say whether Java does the same. Survival / A/B arms: still not checkable on this line (no `mcsim surv`).
 - What acts where (79e6d2a4 on, = b5449854): default3's catch fix, both on by default in every env (Sw.DEFAULTS,
   `default_of` stage 10). MCB_CATCHSIDE (Body.catchSide / catchClick: the catch's "edge" and "nofloor" landings get a
   piece in a neighbouring column, on falls of MCB_CATCHSIDE_MIN=6+) lives inside the catch, which runs only under

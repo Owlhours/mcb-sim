@@ -54,6 +54,7 @@ Made with `tools/resultstable.py`.
 | 1885a4b7 | dev130 | 4096,-4096 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 (fresh RunCorpus rows of 1885a4b; mcsim's rows the same as at `0387bc02`; Java's 81f49223 row equals its 354607e row, not its 0387bc0 one: that build does not repeat run to run in Java) |
 | 127c323d | dev130 | 4096,-4096 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 (the same three as at 1885a4b7; fresh RunCorpus rows of 127c323; e0fe684's 6704725e row, 11 ticks longer, was Java run-to-run variation) |
 | 79e6d2a4 | dev130 | 4096,-4096 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 (fresh RunCorpus rows of 79e6d2a; mcsim's rows the same as at `127c323d`: the catch fix acts only where falls hurt / in a survival world) |
+| f47a472a | dev130 | 4096,-4096 | 130 | 130/130 | 127/130 | 38bef115 5f74a607 81f49223 (fresh RunCorpus rows of f47a472; MCB_EXACTSELF changes 10 builds against `79e6d2a4`, whose rows give 119/130 on these) |
 
 Capped env (`MCSIM_CAP=256,64`, item entities modelled; m0, Java rows with MCB_DETRAND): realbench5 seeds 0 and 1 verdicts
 10/10, shap20 seed 0 4/4 (first 4 builds); no row exact. Seed 0 ticks 895a0944 93,981 / 94,588, 5753c5a2 367,987 / 368,035, bc49ece0 77,575 / 77,999, 08db1867
